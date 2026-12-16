@@ -4,7 +4,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from difflib import SequenceMatcher
 from typing import NoReturn
@@ -30,6 +30,7 @@ from app.services.exceptions import (
     ConversationTerminalError,
     DisputeLineError,
     InvalidStateTransitionError,
+    TransactionSearchValidationError,
 )
 
 # Bounded query size to avoid loading unbounded transaction tables into memory.
@@ -43,6 +44,48 @@ WEIGHT_DATE = Decimal("15.00")
 WEIGHT_PAYMENT_METHOD = Decimal("10.00")
 WEIGHT_DESCRIPTION = Decimal("5.00")
 PAYMENT_METHOD_CONFLICT_PENALTY = Decimal("15.00")
+
+# Minimum normalization denominators when only supporting criteria are supplied
+# so description-only or description+payment_method never normalize to 100.00.
+SUPPORTING_ONLY_DESCRIPTION_DENOMINATOR = Decimal("10.00")
+SUPPORTING_ONLY_COMBINED_DENOMINATOR = Decimal("25.00")
+MIN_DISTINCTIVE_DESCRIPTION_TOKEN_LEN = 4
+
+# Generic banking/transaction words that carry insufficient standalone identifying signal.
+_GENERIC_DESCRIPTION_TERMS: frozenset[str] = frozenset(
+    {
+        "amount",
+        "attempt",
+        "bank",
+        "bill",
+        "card",
+        "charge",
+        "charged",
+        "checkout",
+        "credit",
+        "debit",
+        "debited",
+        "duplicate",
+        "failed",
+        "fee",
+        "money",
+        "online",
+        "order",
+        "paid",
+        "pay",
+        "payment",
+        "payments",
+        "pending",
+        "plan",
+        "purchase",
+        "refund",
+        "swipe",
+        "synthetic",
+        "transaction",
+        "transfer",
+        "upi",
+    }
+)
 
 _TERMINAL_STATE_VALUES: frozenset[str] = frozenset(state.value for state in TERMINAL_STATES)
 _SEARCHABLE_STATES: frozenset[str] = frozenset(
@@ -70,6 +113,43 @@ def _generate_search_reference() -> str:
     return f"srch_{secrets.token_urlsafe(16)}"
 
 
+def _distinctive_description_tokens(description: str) -> list[str]:
+    return [
+        tok
+        for tok in _tokenize(description)
+        if len(tok) >= MIN_DISTINCTIVE_DESCRIPTION_TOKEN_LEN
+        and tok not in _GENERIC_DESCRIPTION_TERMS
+    ]
+
+
+def assess_search_signal_sufficiency(criteria: TransactionSearchRequest) -> None:
+    """Ensure criteria contain enough identifying signal before searching transactions."""
+    has_primary = any(
+        field is not None
+        for field in (
+            criteria.merchant,
+            criteria.amount,
+            criteria.transaction_date,
+        )
+    )
+    if has_primary:
+        return
+
+    if criteria.description is None:
+        raise TransactionSearchValidationError(
+            "Payment method alone cannot identify a transaction. Please provide a merchant, "
+            "amount, or approximate transaction date.",
+            error_code="INSUFFICIENT_SEARCH_CRITERIA",
+        )
+
+    if not _distinctive_description_tokens(criteria.description):
+        raise TransactionSearchValidationError(
+            "Search criteria are too generic to identify a transaction. Please include a merchant, "
+            "amount, approximate transaction date, or more specific details.",
+            error_code="INSUFFICIENT_SEARCH_CRITERIA",
+        )
+
+
 def _score_merchant(query_merchant: str, tx_merchant: str) -> tuple[Decimal, str | None]:
     q_norm = " ".join(query_merchant.lower().split())
     tx_norm = " ".join(tx_merchant.lower().split())
@@ -77,11 +157,17 @@ def _score_merchant(query_merchant: str, tx_merchant: str) -> tuple[Decimal, str
     if q_norm == tx_norm:
         return WEIGHT_MERCHANT, "Exact merchant match."
 
-    if q_norm in tx_norm or tx_norm in q_norm:
-        return Decimal("32.00"), "Partial merchant name match."
-
     q_tokens = _tokenize(q_norm)
     tx_tokens = _tokenize(tx_norm)
+
+    if len(q_norm) >= 3 and (q_norm in tx_norm or tx_norm in q_norm):
+        return Decimal("32.00"), "Partial merchant name match."
+
+    if len(q_norm) < 3:
+        if q_norm in tx_tokens:
+            return Decimal("32.00"), "Partial merchant name match."
+        return Decimal("0.00"), None
+
     full_ratio = SequenceMatcher(None, q_norm, tx_norm).ratio()
 
     best_token_ratio = 0.0
@@ -116,13 +202,13 @@ def _score_amount(query_amount: Decimal, tx_amount: Decimal) -> tuple[Decimal, s
     if diff == Decimal("0.00"):
         return WEIGHT_AMOUNT, "Amount matches exactly."
 
-    close_tol = max(Decimal("25.00"), (query_amount * Decimal("0.05")).quantize(Decimal("0.01")))
+    close_tol = max(Decimal("5.00"), (query_amount * Decimal("0.05")).quantize(Decimal("0.01")))
     if diff <= close_tol:
-        return Decimal("24.00"), "Approximate amount match (within 5% / 25.00)."
+        return Decimal("24.00"), "Approximate amount match (within 5% / 5.00)."
 
-    moderate_tol = max(Decimal("100.00"), (query_amount * Decimal("0.15")).quantize(Decimal("0.01")))
+    moderate_tol = max(Decimal("15.00"), (query_amount * Decimal("0.15")).quantize(Decimal("0.01")))
     if diff <= moderate_tol:
-        return Decimal("15.00"), "Approximate amount match (within 15% / 100.00)."
+        return Decimal("15.00"), "Approximate amount match (within 15% / 15.00)."
 
     return Decimal("0.00"), None
 
@@ -248,8 +334,28 @@ def score_transaction(
     if has_non_method_criteria and not positive_non_method_signal:
         return None
 
+    has_primary = any(
+        field is not None
+        for field in (
+            criteria.merchant,
+            criteria.amount,
+            criteria.transaction_date,
+        )
+    )
+    effective_possible = possible
+    if not has_primary:
+        # Keep supporting-only matches honestly below primary-identifier confidence.
+        floor = (
+            SUPPORTING_ONLY_COMBINED_DENOMINATOR
+            if criteria.payment_method is not None
+            else SUPPORTING_ONLY_DESCRIPTION_DENOMINATOR
+        )
+        effective_possible = max(possible, floor)
+
     clamped_earned = max(Decimal("0.00"), earned)
-    normalized = ((clamped_earned / possible) * Decimal("100.00")).quantize(Decimal("0.01"))
+    normalized = ((clamped_earned / effective_possible) * Decimal("100.00")).quantize(
+        Decimal("0.01")
+    )
     normalized = min(Decimal("100.00"), max(Decimal("0.00"), normalized))
     return ScoredCandidate(
         transaction=tx,
@@ -300,8 +406,14 @@ class TransactionSearchService:
             and criteria.merchant is None
             and criteria.description is None
         ):
-            start_dt = criteria.transaction_date - timedelta(days=SQL_BROAD_DATE_WINDOW_DAYS)
-            end_dt = criteria.transaction_date + timedelta(days=SQL_BROAD_DATE_WINDOW_DAYS + 1)
+            anchor = datetime(
+                criteria.transaction_date.year,
+                criteria.transaction_date.month,
+                criteria.transaction_date.day,
+                tzinfo=timezone.utc,
+            )
+            start_dt = anchor - timedelta(days=SQL_BROAD_DATE_WINDOW_DAYS)
+            end_dt = anchor + timedelta(days=SQL_BROAD_DATE_WINDOW_DAYS + 1)
             stmt = stmt.where(
                 Transaction.transaction_date >= start_dt,
                 Transaction.transaction_date < end_dt,
@@ -346,6 +458,23 @@ class TransactionSearchService:
                 db,
                 conversation_id=conversation.id,
                 input_summary=f"state={conversation.current_state}",
+                output_summary=exc.message,
+                exc=exc,
+            )
+
+        try:
+            assess_search_signal_sufficiency(criteria)
+        except TransactionSearchValidationError as exc:
+            cls._record_validation_failure_and_raise(
+                db,
+                conversation_id=conversation.id,
+                input_summary=(
+                    f"has_merchant={criteria.merchant is not None}, "
+                    f"has_amount={criteria.amount is not None}, "
+                    f"has_date={criteria.transaction_date is not None}, "
+                    f"has_desc={criteria.description is not None}, "
+                    f"has_method={criteria.payment_method is not None}"
+                ),
                 output_summary=exc.message,
                 exc=exc,
             )

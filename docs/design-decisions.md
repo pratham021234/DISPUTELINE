@@ -101,6 +101,27 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-14: Audit Refinements to Date Filtering, Small-Amount Tolerances & Short-Token Substrings (Milestone 3.1)
+
+- **Decision:** Keep `TRANSACTION_MIN_MATCH_SCORE = 40.00` and `SQL_PREFILTER_LIMIT = 200`, while fixing three defects discovered during the Milestone 3.1 audit:
+  1. Convert `criteria.transaction_date` (`date`) to UTC `datetime` bounds in `_fetch_scoped_transactions` before comparing against `UTCDateTime` (preventing `AttributeError` on date-only and amount+date searches).
+  2. Tighten approximate amount tolerance floors from `max(25.00, 5%)` / `max(100.00, 15%)` to `max(5.00, 5%)` / `max(15.00, 15%)` so small-amount searches (e.g., `50.00`) do not over-match unrelated charges.
+  3. Require `len(query) >= 3` for substring merchant matching (using exact/token matching for 1–2 char inputs) to prevent 1–2 character noise from matching unrelated merchants.
+- **Rationale:** Preserves partial-criteria normalization accuracy without loosening the 200-row memory bound; scores remain strictly deterministic rankings and never imply fraud or definitive transaction identity.
+
+---
+
+## DD-15: Search Signal Sufficiency Gate & Supporting-Only Confidence Ceiling (Milestone 3.2)
+
+- **Decision:** Separate **signal sufficiency** (`assess_search_signal_sufficiency`), **match score** (`score_transaction`), and **candidate threshold** (`TRANSACTION_MIN_MATCH_SCORE = 40.00`):
+  - `payment_method` is strictly a supporting criterion; `payment_method`-only requests fail with `422 INSUFFICIENT_SEARCH_CRITERIA`.
+  - Generic `description`-only or `description + payment_method` inputs lacking distinctive non-generic terms (`len >= 4`, outside common banking words) also fail with `422 INSUFFICIENT_SEARCH_CRITERIA`.
+  - Specific `description`-only searches normalize against a `10.00` denominator floor (capped at `50.00`, or `60.00` with `payment_method` against `25.00`) so supporting-only matches never report `100.00` confidence.
+  - `merchant`-only, `amount`-only, and `transaction_date`-only searches remain enabled and bounded.
+- **Rationale:** Normalization over supplied weights is mathematically consistent, but normalization alone cannot distinguish identifying attributes from broad/generic filters; separating signal sufficiency prevents broad candidate dumps without distorting score thresholds.
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

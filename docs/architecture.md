@@ -192,18 +192,30 @@ stateDiagram-v2
 - Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`.
 - Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
 
-### Deterministic Transaction Scoring & Batch Semantics (Milestone 3)
+### Deterministic Transaction Scoring & Batch Semantics (Milestone 3 / Audited 3.2)
 
-- **Account scoping & bounded fetch:** Queries filter strictly by `Transaction.account_id == conversation.account_id` with `LIMIT 200` (plus a ±30 day SQL window when date is provided without merchant/description).
-- **Weighted scoring (normalized to `0.00–100.00` over supplied criteria):**
-  - `merchant` (`40.00`): exact (`40.00`), substring (`32.00`), blended token/full `SequenceMatcher` fuzzy ratio (`>= 0.70` -> `ratio * 34`, `>= 0.55` -> `ratio * 20`).
-  - `amount` (`30.00`): exact (`30.00`), within max(`25.00`, `5%`) (`24.00`), within max(`100.00`, `15%`) (`15.00`).
-  - `transaction_date` (`15.00`): exact day (`15.00`), ±1 day (`12.00`), ±2–3 days (`9.00`), ±4–`TRANSACTION_DATE_TOLERANCE_DAYS` (default `7`) (`5.00`).
-  - `payment_method` (`10.00`): exact match (`+10.00`), conflict (`-15.00` penalty, clamped at `0.00`).
-  - `description` (`5.00`): supporting signal only (`substring` `5.00`, token overlap `>= 0.35` proportional).
-- **Thresholds & limits:** Minimum candidate score `TRANSACTION_MIN_MATCH_SCORE` (`40.00`); maximum returned candidates `TRANSACTION_MAX_CANDIDATES` (`5`). Tie-breaking: `match_score DESC`, `transaction_date DESC`, `transaction.id ASC`.
+- **Three distinct discovery concepts:**
+  1. **Signal sufficiency (`assess_search_signal_sufficiency`):** Determines *before searching* whether the supplied criteria carry enough identifying information. Requires at least one primary identifying field (`merchant`, `amount`, or `transaction_date`), OR a `description` containing at least one distinctive non-generic token (`len >= 4`, excluding generic terms such as `"payment"`, `"synthetic"`, `"order"`, `"upi"`, `"card"`, `"charge"`). `payment_method` alone and generic `description`-only / `description + payment_method` inputs are rejected with `422 INSUFFICIENT_SEARCH_CRITERIA` and logged as `VALIDATION_FAILED` without mutating conversation state.
+  2. **Match score (`score_transaction`):** Measures how closely a database record resembles the supplied criteria (`0.00–100.00`). Supporting-only searches (`description` without `merchant`/`amount`/`transaction_date`) normalize against a denominator floor (`10.00` for `description` only -> max `50.00`; `25.00` for `description + payment_method` -> max `60.00`) so they never falsely reach `100.00`.
+  3. **Candidate threshold (`TRANSACTION_MIN_MATCH_SCORE = 40.00`):** Minimum numerical score required for a scored record to be offered as a candidate.
+- **Account scoping & bounded fetch:** Queries filter strictly by `Transaction.account_id == conversation.account_id` ordered by `transaction_date DESC, id ASC` with `LIMIT 200` (plus a UTC-aware ±30 day SQL window when `transaction_date` is provided without `merchant`/`description`).
+- **Final normalized scoring formula:**
+  $$\text{score} = \operatorname{clamp}_{[0, 100]}\!\left(\frac{\max\!\left(0,\ \sum_{i \in S} w_i\right)}{\sum_{i \in S} W_i} \times 100\right)$$
+  where $S$ is the set of **supplied** criteria only (omitted optional fields neither add to the numerator nor inflate the denominator $W_i$):
+  - `merchant` ($W = 40.00$): exact (`40.00`), substring (`32.00` when query length `>= 3`, or exact token match when `< 3`), blended token/full `SequenceMatcher` fuzzy ratio (`>= 0.70` -> `ratio * 34`, `>= 0.55` -> `ratio * 20`).
+  - `amount` ($W = 30.00$): exact (`30.00`), within $\max(5.00, 5\%)$ (`24.00`), within $\max(15.00, 15\%)$ (`15.00`).
+  - `transaction_date` ($W = 15.00$): exact UTC date (`15.00`), ±1 day (`12.00`), ±2–3 days (`9.00`), ±4–`TRANSACTION_DATE_TOLERANCE_DAYS` (default `7`) (`5.00`).
+  - `payment_method` ($W = 10.00$): agreement (`+10.00`), conflict (`-15.00` penalty).
+  - `description` ($W = 5.00$): supporting signal only (`substring` `5.00`, token overlap `>= 0.35` proportional).
+  - *Primary-signal guard:* If non-method criteria are supplied and none yield a positive signal, the row is excluded even if `payment_method` matches.
+- **Worked examples:**
+  - `merchant="FreshBasket Mart"` only against `FreshBasket Mart`: $40 / 40 \times 100 = 100.00$.
+  - `amount=2000.00` only against `1987.45` (within 5%): $24 / 30 \times 100 = 80.00$.
+  - `merchant="MetroLink Transit"`, `amount=9999.00` (conflict) against `250.00`: $(40 + 0) / (40 + 30) \times 100 = 57.14$.
+  - `amount=499.00`, `payment_method="CARD"` (conflict on `UPI` tx): $(30 - 15) / (30 + 10) \times 100 = 37.50$ (excluded below `40.00`).
+- **Thresholds & limits:** Minimum candidate score `TRANSACTION_MIN_MATCH_SCORE` (`40.00`) passes single/multi-field exact, approximate, and ±1–3 day matches while filtering out weak single-signal noise (4–7 day date-only `33.33`, weak fuzzy merchant `28–34`, conflicting `amount + payment_method` `37.50`). Maximum returned candidates `TRANSACTION_MAX_CANDIDATES` (`5`). Tie-breaking: `match_score DESC`, `transaction_date DESC`, `transaction.id ASC`.
 - **Search batch integrity:** Each search generates a unique `srch_*` `search_reference`, marks earlier `CANDIDATE` rows `NOT_SELECTED`, and persists `TransactionCandidate` rows (`CANDIDATE` -> `SELECTED` / `NOT_SELECTED`) with a partial unique index ensuring at most one `SELECTED` candidate per conversation. Empty searches transition `TRANSACTION_SEARCH -> ISSUE_COLLECTION` so the customer can refine criteria.
-- **Limitations:** Fuzzy matching uses `SequenceMatcher` + token overlap (no phonetic/semantic embeddings yet), and `SQL_PREFILTER_LIMIT = 200` assumes active accounts have <= 200 recent relevant transactions within the bounded pre-filter.
+- **Limitations:** Fuzzy matching uses `SequenceMatcher` + token overlap (no phonetic/semantic embeddings yet). `SQL_PREFILTER_LIMIT = 200` inspects only the 200 most recent transactions for an account (or within ±30 days when `transaction_date` is supplied without `merchant`/`description`), so accounts with > 200 newer transactions could miss older records searched without a date hint.
 
 ---
 

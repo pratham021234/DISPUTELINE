@@ -251,7 +251,7 @@ def test_max_candidate_limit_respected(temp_db_engine: Engine) -> None:
         session_ref = _start_issue_collection(client)
         resp = client.post(
             f"/api/v1/conversations/{session_ref}/transactions/search",
-            json={"payment_method": "UPI"},
+            json={"merchant": "FreshBasket"},
         )
         assert resp.status_code == 200
         assert resp.json()["candidate_count"] == 2
