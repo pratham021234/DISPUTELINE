@@ -87,6 +87,20 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-12: Persisting Selection via `transaction_candidates` Without Altering `conversations` (Milestone 3)
+
+- **Decision:** Persist offered search batches and customer selections in a dedicated `transaction_candidates` table (`CANDIDATE` / `SELECTED` / `NOT_SELECTED`) enforced by a SQLite partial unique index (`status = 'SELECTED'` per `conversation_id`) rather than adding a `selected_transaction_id` column to `conversations`.
+- **Rationale:** Keeps the existing `conversations` table schema 100% backward-compatible with `Base.metadata.create_all` on existing SQLite databases without requiring `ALTER TABLE` or database resets, while guaranteeing batch-scoped candidate verification.
+
+---
+
+## DD-13: Payment Method Conflict as Ranking Penalty & Empty Search Return to `ISSUE_COLLECTION` (Milestone 3)
+
+- **Decision:** Conflicting `payment_method` (e.g., searching `CARD` for a `UPI` transaction) applies a `-15.00` score penalty with an explicit mismatch reason rather than hard-excluding strong merchant+amount matches (while `payment_method`-only searches still exclude conflicting methods). Empty searches transition `ISSUE_COLLECTION -> TRANSACTION_SEARCH -> ISSUE_COLLECTION` and emit `TRANSACTION_SEARCH_EMPTY`.
+- **Rationale:** Customers occasionally misremember whether a charge used UPI or card; surfacing strong merchant/amount matches with a transparent penalty reason aids recovery, and returning to `ISSUE_COLLECTION` keeps the conversation immediately re-searchable.
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

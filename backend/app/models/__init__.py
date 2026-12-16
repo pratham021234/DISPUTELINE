@@ -6,6 +6,7 @@ from app.models.dispute_case import DisputeCase
 from app.models.dispute_draft import DisputeDraft
 from app.models.message import Message
 from app.models.transaction import Transaction
+from app.models.transaction_candidate import TransactionCandidate
 
 __all__ = [
     "AgentEvent",
@@ -16,4 +17,5 @@ __all__ = [
     "DisputeDraft",
     "Message",
     "Transaction",
+    "TransactionCandidate",
 ]

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.routes.conversations import router as conversations_router
 from app.api.routes.health import get_db_engine
 from app.api.routes.health import router as health_router
+from app.api.routes.transactions import router as transactions_router
 from app.core.config import Settings, get_settings
 from app.core.database import create_session_factory, get_db, init_db
 from app.core.database import engine as default_engine
@@ -40,6 +41,9 @@ def create_app(
         description="DisputeLine synthetic banking dispute intake and operations API.",
         lifespan=lifespan,
     )
+
+    if app_settings is not None:
+        application.dependency_overrides[get_settings] = lambda: resolved_settings
 
     if db_engine is not None:
         session_factory = create_session_factory(resolved_engine)
@@ -120,6 +124,7 @@ def create_app(
 
     application.include_router(health_router)
     application.include_router(conversations_router)
+    application.include_router(transactions_router)
     return application
 
 

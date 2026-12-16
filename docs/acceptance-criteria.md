@@ -11,8 +11,8 @@ A milestone or final release is only complete when every relevant criterion belo
 - [ ] Spoken agent responses (`SpeechSynthesis`) can be played, paused/stopped, or muted without breaking the flow.
 - [ ] Unsupported browsers or microphone permission/capture errors display clear user-facing diagnostics and seamlessly fall back to text input.
 - [ ] System asks clarifying questions when merchant, amount, timeframe, or issue details are missing or ambiguous.
-- [ ] Backend searches synthetic transactions strictly for the conversation's authorized account, supporting approximate amount and date matching.
-- [ ] When multiple candidate transactions match, all real candidates are presented and the customer must explicitly select one.
+- [x] Backend searches synthetic transactions strictly for the conversation's authorized account, supporting approximate amount and date matching.
+- [x] When multiple candidate transactions match, all real candidates (within configured limit) are presented and the customer must explicitly select one.
 - [ ] After selection, the system collects the customer's explanation and prepares a structured dispute draft.
 - [ ] Customer can review the structured draft, request/make edits, cancel, or explicitly confirm.
 - [ ] Case-created confirmation screen displays the persisted case number, linked transaction summary, and draft version.
@@ -32,9 +32,9 @@ A milestone or final release is only complete when every relevant criterion belo
 
 ## 3. Transaction & Confirmation Integrity
 
-- [ ] Cross-account transaction lookup or selection fails with an authorization/validation error.
-- [ ] Selecting a transaction ID that was not returned in `transaction_candidates` for that conversation is rejected.
-- [ ] Matching scores are used only for ranking candidates and are never treated as proof of fraud.
+- [x] Cross-account transaction lookup or selection fails with an authorization/validation error.
+- [x] Selecting a transaction ID that was not returned in `transaction_candidates` for that conversation is rejected.
+- [x] Matching scores are used only for ranking candidates and are never treated as proof of fraud.
 - [ ] A dispute case cannot be created without explicit customer confirmation.
 - [ ] Any material modification to a draft increments `draft_version`, updates `content_hash`, logs invalidation, and invalidates prior confirmation.
 - [ ] Confirming against a stale draft version/hash is rejected.

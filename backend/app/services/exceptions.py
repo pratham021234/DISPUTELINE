@@ -77,3 +77,31 @@ class MessageValidationError(DisputeLineError):
             message=message,
             status_code=422,
         )
+
+
+class TransactionSearchValidationError(DisputeLineError):
+    """Raised when transaction search criteria are invalid, empty, or contain secrets."""
+
+    def __init__(self, message: str, *, error_code: str = "INVALID_SEARCH_CRITERIA") -> None:
+        super().__init__(
+            code=error_code,
+            message=message,
+            status_code=422,
+        )
+
+
+class CandidateSelectionError(DisputeLineError):
+    """Raised when candidate selection fails ownership, batch, or state validation."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "INVALID_CANDIDATE_SELECTION",
+        status_code: int = 409,
+    ) -> None:
+        super().__init__(
+            code=error_code,
+            message=message,
+            status_code=status_code,
+        )

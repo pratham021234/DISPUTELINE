@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from app.models.demo_account import DemoAccount
     from app.models.dispute_case import DisputeCase
     from app.models.dispute_draft import DisputeDraft
+    from app.models.transaction_candidate import TransactionCandidate
 
 
 class Transaction(Base):
@@ -43,3 +44,6 @@ class Transaction(Base):
     account: Mapped[DemoAccount] = relationship(back_populates="transactions")
     dispute_drafts: Mapped[list[DisputeDraft]] = relationship(back_populates="transaction")
     dispute_cases: Mapped[list[DisputeCase]] = relationship(back_populates="transaction")
+    transaction_candidates: Mapped[list[TransactionCandidate]] = relationship(
+        back_populates="transaction"
+    )

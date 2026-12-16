@@ -67,22 +67,25 @@ disputeline-ai/
 │   │   ├── core/
 │   │   │   ├── config.py           # Environment-driven settings (DB URL, app env, CORS)
 │   │   │   └── database.py         # SQLAlchemy engine, session lifecycle, init_db, health check
-│   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, dispute_drafts, dispute_cases)
-│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation)
+│   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, transaction_candidates, dispute_drafts, dispute_cases)
+│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search)
 │   │   ├── seed/
 │   │   │   └── seed_demo_data.py   # Deterministic synthetic banking data seeder
 │   │   ├── services/
 │   │   │   ├── exceptions.py       # Structured domain exceptions mapped to HTTP errors
+│   │   │   ├── sensitive_data.py   # Pre-persistence credential pattern detector & redactor
 │   │   │   ├── event_service.py    # Sanitized observable AgentEvent persistence
 │   │   │   ├── conversation_state_machine.py # Backend-owned deterministic state machine
 │   │   │   ├── conversation_service.py       # Session creation, account scoping, ownership checks
-│   │   │   └── message_service.py  # Message validation, normalization, persistence, history
-│   │   │   # Planned in Milestones 3-5: transaction_service.py, draft_service.py, case_service.py, gemini_client.py, evaluation.py
+│   │   │   ├── message_service.py  # Message validation, normalization, persistence, history
+│   │   │   └── transaction_search_service.py # Account-scoped deterministic search, scoring, candidate selection
+│   │   │   # Planned in Milestones 4+: draft_service.py, case_service.py, gemini_client.py, evaluation.py
 │   │   └── api/
 │   │       └── routes/
 │   │           ├── health.py       # GET /health, GET /health/db
-│   │           └── conversations.py # /api/v1/conversations lifecycle & message endpoints
-│   │           # Planned in Milestones 3-5: ops.py, dispute draft/case routes
+│   │           ├── conversations.py # /api/v1/conversations lifecycle & message endpoints
+│   │           └── transactions.py  # /api/v1/conversations/{session_reference}/transactions/search & /select
+│   │           # Planned in Milestones 4+: ops.py, dispute draft/case routes
 │   ├── tests/                      # Pytest unit, state-machine, isolation, and API tests
 │   ├── requirements.txt
 │   ├── pytest.ini
@@ -120,12 +123,12 @@ The backend is the single source of truth for conversation state (`backend/app/s
 ### Initial Workflow States
 
 - `GREETING` (initial state on conversation creation)
-- `ISSUE_COLLECTION` (active once the customer submits an initial message)
-- `TRANSACTION_SEARCH` *(activated in Milestone 3+)*
-- `TRANSACTION_SELECTION` *(activated in Milestone 3+)*
-- `EXPLANATION_COLLECTION` *(activated in Milestone 3+)*
-- `DRAFT_REVIEW` *(activated in Milestone 3+)*
-- `CONFIRMATION` *(activated in Milestone 3+)*
+- `ISSUE_COLLECTION` (active once the customer submits an initial message; also the state returned to after an empty search)
+- `TRANSACTION_SEARCH` (transient backend search state entered during `POST .../transactions/search`)
+- `TRANSACTION_SELECTION` (active when >= 1 candidate is returned; allows `POST .../transactions/select` or refined re-search)
+- `EXPLANATION_COLLECTION` (active after valid candidate selection)
+- `DRAFT_REVIEW` *(activated in Milestone 4+)*
+- `CONFIRMATION` *(activated in Milestone 4+)*
 - `COMPLETED` *(terminal)*
 - `CANCELLED` *(terminal)*
 - `ERROR` *(recoverable error state -> `ISSUE_COLLECTION` or `CANCELLED`)*
@@ -171,7 +174,7 @@ stateDiagram-v2
 4. **Candidate validation (Milestone 3+):** Transitioning out of `TRANSACTION_SELECTION` will require a verified candidate ID returned for that conversation and account.
 5. **Sensitive data guard:** `sensitive_data.detect_sensitive_data` inspects inbound customer messages *before persistence* and rejects identifiable OTPs, UPI/ATM PINs, CVVs, passwords, and 13–19 digit payment-card numbers (`422 SENSITIVE_DATA_REJECTED`), recording only a sanitized `VALIDATION_FAILED` category event without persisting or echoing the raw value. `EventService.sanitize_summary` also redacts matching patterns from audit summaries. Because pattern-based detection cannot guarantee catching every obfuscated or context-dependent secret, it serves as a defense-in-depth guardrail alongside UI/prompt warnings.
 
-### Conversation API Endpoints (Milestone 2)
+### Conversation & Transaction API Endpoints (Milestones 2–3)
 
 | Method | Path | Purpose | Status Codes |
 | --- | --- | --- | --- |
@@ -179,13 +182,28 @@ stateDiagram-v2
 | `GET` | `/api/v1/conversations/{session_reference}` | Retrieve current state and status for an owned conversation | `200`, `404` |
 | `POST` | `/api/v1/conversations/{session_reference}/messages` | Validate, normalize, and persist a `customer` message (no fabricated AI reply) | `201`, `404`, `409`, `422` |
 | `GET` | `/api/v1/conversations/{session_reference}/messages` | Retrieve paginated chronological messages (`limit` 1–200, `offset` >= 0) | `200`, `404`, `422` |
+| `POST` | `/api/v1/conversations/{session_reference}/transactions/search` | Account-scoped deterministic transaction search & candidate batch persistence | `200`, `404`, `409`, `422` |
+| `POST` | `/api/v1/conversations/{session_reference}/transactions/select` | Verify batch/candidate ownership and select transaction -> `EXPLANATION_COLLECTION` | `200`, `403`, `404`, `409`, `422` |
 
 ### Standardized Error Format & Event Naming
 
 - Domain errors inherit from `DisputeLineError` and serialize as:
   `{"error": {"code": "<ERROR_CODE>", "message": "<human-readable message>", "details": {...}}}`
-- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`.
+- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`.
 - Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
+
+### Deterministic Transaction Scoring & Batch Semantics (Milestone 3)
+
+- **Account scoping & bounded fetch:** Queries filter strictly by `Transaction.account_id == conversation.account_id` with `LIMIT 200` (plus a ±30 day SQL window when date is provided without merchant/description).
+- **Weighted scoring (normalized to `0.00–100.00` over supplied criteria):**
+  - `merchant` (`40.00`): exact (`40.00`), substring (`32.00`), blended token/full `SequenceMatcher` fuzzy ratio (`>= 0.70` -> `ratio * 34`, `>= 0.55` -> `ratio * 20`).
+  - `amount` (`30.00`): exact (`30.00`), within max(`25.00`, `5%`) (`24.00`), within max(`100.00`, `15%`) (`15.00`).
+  - `transaction_date` (`15.00`): exact day (`15.00`), ±1 day (`12.00`), ±2–3 days (`9.00`), ±4–`TRANSACTION_DATE_TOLERANCE_DAYS` (default `7`) (`5.00`).
+  - `payment_method` (`10.00`): exact match (`+10.00`), conflict (`-15.00` penalty, clamped at `0.00`).
+  - `description` (`5.00`): supporting signal only (`substring` `5.00`, token overlap `>= 0.35` proportional).
+- **Thresholds & limits:** Minimum candidate score `TRANSACTION_MIN_MATCH_SCORE` (`40.00`); maximum returned candidates `TRANSACTION_MAX_CANDIDATES` (`5`). Tie-breaking: `match_score DESC`, `transaction_date DESC`, `transaction.id ASC`.
+- **Search batch integrity:** Each search generates a unique `srch_*` `search_reference`, marks earlier `CANDIDATE` rows `NOT_SELECTED`, and persists `TransactionCandidate` rows (`CANDIDATE` -> `SELECTED` / `NOT_SELECTED`) with a partial unique index ensuring at most one `SELECTED` candidate per conversation. Empty searches transition `TRANSACTION_SEARCH -> ISSUE_COLLECTION` so the customer can refine criteria.
+- **Limitations:** Fuzzy matching uses `SequenceMatcher` + token overlap (no phonetic/semantic embeddings yet), and `SQL_PREFILTER_LIMIT = 200` assumes active accounts have <= 200 recent relevant transactions within the bounded pre-filter.
 
 ---
 

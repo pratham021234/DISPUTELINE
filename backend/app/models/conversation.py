@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.models.dispute_case import DisputeCase
     from app.models.dispute_draft import DisputeDraft
     from app.models.message import Message
+    from app.models.transaction_candidate import TransactionCandidate
 
 
 class Conversation(Base):
@@ -61,4 +62,10 @@ class Conversation(Base):
         back_populates="conversation",
         cascade="all, delete-orphan",
         passive_deletes=True,
+    )
+    transaction_candidates: Mapped[list[TransactionCandidate]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TransactionCandidate.created_at",
     )

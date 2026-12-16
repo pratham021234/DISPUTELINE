@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -21,6 +22,22 @@ class Settings(BaseSettings):
         alias="DATABASE_URL",
     )
     frontend_origin: str = Field(default="http://localhost:5173", alias="FRONTEND_ORIGIN")
+    transaction_date_tolerance_days: int = Field(
+        default=7,
+        alias="TRANSACTION_DATE_TOLERANCE_DAYS",
+        ge=0,
+        le=60,
+    )
+    transaction_min_match_score: Decimal = Field(
+        default=Decimal("40.00"),
+        alias="TRANSACTION_MIN_MATCH_SCORE",
+    )
+    transaction_max_candidates: int = Field(
+        default=5,
+        alias="TRANSACTION_MAX_CANDIDATES",
+        ge=1,
+        le=20,
+    )
 
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_DIR / ".env"),

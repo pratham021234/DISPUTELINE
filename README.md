@@ -156,7 +156,27 @@ Example `POST /api/v1/conversations/{session_reference}/messages` response (`201
 }
 ```
 
-### 6. Run Backend Tests
+### 6. Transaction Discovery & Selection API Examples (Milestone 3)
+
+> Note: Search and selection operate deterministically against `DEMO-ACCT-001` synthetic transactions. No Gemini/LLM extraction is enabled yet.
+
+```powershell
+# Assuming $conv was created above and at least one customer message moved it to ISSUE_COLLECTION:
+
+# 1. Search matching transactions (approximate amount, fuzzy merchant, +/- 7 days supported)
+$searchBody = @{ merchant = "UrbanBite Kitchen"; amount = "640.00"; payment_method = "UPI" } | ConvertTo-Json
+$search = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/transactions/search" -ContentType "application/json" -Body $searchBody
+$search | ConvertTo-Json -Depth 4
+
+# 2. Select one returned candidate from the active search_reference batch
+$selectBody = @{
+    search_reference = $search.search_reference
+    candidate_id = $search.candidates[0].candidate_id
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/transactions/select" -ContentType "application/json" -Body $selectBody | ConvertTo-Json -Depth 4
+```
+
+### 7. Run Backend Tests
 
 Tests run against isolated SQLite databases and do not modify `backend/data/disputeline.db`:
 
