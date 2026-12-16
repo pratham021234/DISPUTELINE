@@ -1,0 +1,73 @@
+# DisputeLine Acceptance Criteria
+
+A milestone or final release is only complete when every relevant criterion below is verified through executed tests or directly observed end-to-end behavior.
+
+---
+
+## 1. Customer Intake & Dispute Workflow
+
+- [ ] Customer can start a new dispute conversation with a clear **Demo / Simulation Mode** indicator visible at all times.
+- [ ] Customer can submit messages via push-to-talk voice (`SpeechRecognition`) or text input.
+- [ ] Spoken agent responses (`SpeechSynthesis`) can be played, paused/stopped, or muted without breaking the flow.
+- [ ] Unsupported browsers or microphone permission/capture errors display clear user-facing diagnostics and seamlessly fall back to text input.
+- [ ] System asks clarifying questions when merchant, amount, timeframe, or issue details are missing or ambiguous.
+- [ ] Backend searches synthetic transactions strictly for the conversation's authorized account, supporting approximate amount and date matching.
+- [ ] When multiple candidate transactions match, all real candidates are presented and the customer must explicitly select one.
+- [ ] After selection, the system collects the customer's explanation and prepares a structured dispute draft.
+- [ ] Customer can review the structured draft, request/make edits, cancel, or explicitly confirm.
+- [ ] Case-created confirmation screen displays the persisted case number, linked transaction summary, and draft version.
+
+---
+
+## 2. Architecture & Backend Authority
+
+- [ ] Gemini is called exclusively from the Python backend; zero API keys or Gemini SDK calls exist in `frontend/`.
+- [ ] Gemini model name is configurable via environment variable (`GEMINI_MODEL`).
+- [ ] All Gemini outputs are parsed and validated through Pydantic schemas.
+- [ ] Backend enforces all state transitions; frontend-supplied workflow states or unverified transaction IDs are rejected.
+- [ ] Backend endpoints validate session ownership before reading or mutating any conversation, draft, or case.
+
+---
+
+## 3. Transaction & Confirmation Integrity
+
+- [ ] Cross-account transaction lookup or selection fails with an authorization/validation error.
+- [ ] Selecting a transaction ID that was not returned in `transaction_candidates` for that conversation is rejected.
+- [ ] Matching scores are used only for ranking candidates and are never treated as proof of fraud.
+- [ ] A dispute case cannot be created without explicit customer confirmation.
+- [ ] Any material modification to a draft increments `draft_version`, updates `content_hash`, logs invalidation, and invalidates prior confirmation.
+- [ ] Confirming against a stale draft version/hash is rejected.
+- [ ] Re-submitting confirmation or retrying case creation is idempotent and never produces duplicate cases for the same confirmed draft.
+
+---
+
+## 4. Observability & Operations Console
+
+- [ ] Persisted `workflow_events` cover customer messages, agent responses, model requests/failures, tool executions, transaction searches, state transitions, draft preparation, confirmations/invalidations, case creation, errors, and handoffs.
+- [ ] Hidden model chain-of-thought is never stored or displayed anywhere in the UI or API.
+- [ ] Operations Console provides all 8 views:
+  1. Overview
+  2. Conversations
+  3. Conversation Detail
+  4. Cases
+  5. Agent Quality
+  6. Failures and Handoffs
+  7. Evaluation
+  8. Settings
+- [ ] Every metric, chart, table row, and event timeline in the Operations Console is derived strictly from persisted SQLite data (zero hardcoded or fabricated numbers).
+
+---
+
+## 5. Security & Simulation Boundaries
+
+- [ ] No real banking APIs or real payment rails are contacted.
+- [ ] Prompts, UI, and validation never request OTP, UPI PIN, ATM PIN, CVV, passwords, or full card numbers.
+- [ ] Secrets (`GEMINI_API_KEY`) never appear in logs, error payloads, or API responses (including Operations Console Settings).
+
+---
+
+## 6. Verification & Testing Quality
+
+- [ ] Backend `pytest` suite passes after final edits with real assertions covering state machine, transaction scoping, draft/confirmation integrity, idempotency, Gemini schema/failure handling, and ops endpoints.
+- [ ] Frontend TypeScript typecheck and build succeed cleanly without errors.
+- [ ] All claimed behaviors have been directly executed and observed.

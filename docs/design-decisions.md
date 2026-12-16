@@ -1,0 +1,72 @@
+# DisputeLine Design Decisions
+
+This document records the core architectural decisions, constraints, and trade-offs made at project initialization.
+
+---
+
+## DD-01: Backend-Owned State Machine vs. Autonomous LLM Agent Loop
+
+- **Decision:** The FastAPI backend owns the deterministic workflow state machine, validation, database queries, draft versioning, confirmation checks, and case creation. Gemini is invoked strictly as a structured language interpreter and response suggester.
+- **Rationale:** Banking dispute intake requires strict invariants (account scoping, candidate verification, explicit confirmation on exact draft version, idempotent case creation). An autonomous LLM tool loop risks skipping steps, hallucinating transaction IDs, or creating duplicate cases.
+- **Trade-off:** Slightly more explicit orchestration code in Python, in exchange for deterministic testability, auditability, and zero reliance on prompt compliance for business rules.
+
+---
+
+## DD-02: Strict Pydantic-Validated Structured Outputs from Gemini
+
+- **Decision:** All Gemini responses must conform to versioned Pydantic schemas (e.g., extracted merchant/amount/date hints, issue classification, missing fields, suggested customer reply, handoff signal). Invalid or unparseable model responses are logged in `model_calls` and `workflow_events` and handled via safe fallback/retry/handoff rather than crashing or mutating state.
+- **Rationale:** Decouples natural-language understanding from business logic and prevents malformed outputs from corrupting workflow state.
+- **Observability Rule:** Only observable inputs, validated outputs, latency, status, and errors are persisted and shown. Hidden model chain-of-thought is never requested, stored, or displayed.
+
+---
+
+## DD-03: Candidate-Scoped Transaction Search & Verification
+
+- **Decision:** Transaction search runs exclusively against `synthetic_transactions` filtered by the conversation's authorized `account_id`. Approximate matching supports merchant fuzzy similarity, amount tolerance, and date windowing, persisting returned rows into `transaction_candidates`.
+- **Verification Rule:** When the customer selects a transaction, the backend verifies that the submitted `transaction_id` exists in `transaction_candidates` for that `conversation_id`.
+- **Important Invariant:** A high match score only indicates search relevance to what the customer described; it is **never** treated as evidence of fraud or authorization validity.
+
+---
+
+## DD-04: Draft Versioning & Confirmation Binding
+
+- **Decision:** Every dispute draft stores an incrementing `version` and a deterministic `content_hash` over its material fields (`transaction_id`, `issue_category`, `disputed_amount`, `explanation`).
+- **Invalidation Rule:** Confirmation payloads must explicitly reference `(draft_id, draft_version, content_hash)`. Any material edit creates a new draft version, marks any earlier confirmation as invalidated (`confirmation_invalidated` event), and requires fresh explicit confirmation before case creation.
+- **Idempotency Rule:** `dispute_cases` enforces a unique `idempotency_key` (derived from `conversation_id` + `draft_id` + `draft_version` or client-provided idempotency token bound to the confirmed draft) so retries or double-clicks never create duplicate cases.
+
+---
+
+## DD-05: Browser Web Speech API (Push-to-Talk) + Text Fallback
+
+- **Decision:** Voice input uses browser `SpeechRecognition` (push-to-talk) and spoken output uses `SpeechSynthesis`, backed by an always-available text input and transcript view.
+- **Rationale:** Meets the locked stack with zero extra audio streaming infrastructure while keeping the voice UX explicit and predictable.
+- **Trade-off:** Browser compatibility varies (Chromium-based browsers generally support `SpeechRecognition`; Firefox/some environments may not). Unsupported browsers and microphone permission/capture errors must be surfaced clearly without blocking the dispute workflow.
+
+---
+
+## DD-06: SQLite + SQLAlchemy for Initial Persistence
+
+- **Decision:** Use SQLite via SQLAlchemy ORM with explicit session management and schema initialization/migrations.
+- **Rationale:** Zero external database setup on Windows, deterministic Pytest execution with isolated temporary DBs, and clean separation so a future migration to PostgreSQL requires minimal changes.
+- **Trade-off:** SQLite write concurrency is limited compared to PostgreSQL; acceptable for single-node local/demo concurrency with WAL mode if needed.
+
+---
+
+## DD-07: Single Monorepo with Separate `frontend/` and `backend/`
+
+- **Decision:** Keep React/Vite/TypeScript in `frontend/` and Python/FastAPI in `backend/` inside `disputeline-ai`, communicating over typed JSON REST APIs.
+- **Rationale:** Enforces clean separation of concerns, independent test suites (`pytest` vs. frontend tests/typecheck), and ensures API keys and business rules cannot leak into client code.
+
+---
+
+## DD-08: Real Persisted Data Only in the Operations Console
+
+- **Decision:** Every metric, timeline, failure count, handoff queue, and evaluation result in the Operations Console is computed from SQLite tables (`workflow_events`, `model_calls`, `tool_executions`, `dispute_cases`, `handoffs`, `evaluation_runs`).
+- **Rationale:** Zero fabricated KPIs or mock logs; if no conversations or failures have occurred yet, the console accurately shows empty/zero states.
+
+---
+
+## Open Decisions to Confirm Before Relevant Milestones
+
+1. **Demo Session & Account Selection (Milestone 1/5):** For the Customer Portal demo, should the user start a conversation as a selectable synthetic customer persona (from a safe dropdown of demo accounts, returning an opaque `session_token` bound server-side to that account) or default to a primary synthetic account with an optional persona switcher? We will confirm this trade-off before locking Milestone 1/5.
+2. **Approximate Matching Thresholds (Milestone 2):** Default tolerances (e.g., amount tolerance ±5% or ±$2.00, date window ±5 days) will be configurable in backend settings and surfaced read-only in Operations Console Settings.

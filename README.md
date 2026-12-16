@@ -1,2 +1,78 @@
-# DISPUTELINE
+# DisputeLine (`disputeline-ai`)
 
+**DisputeLine** is a voice-first AI banking dispute intake and operations platform built as an end-to-end, observable simulation using synthetic banking data.
+
+> **Simulation Notice:** DisputeLine is strictly a simulation. It never connects to real banking systems, never processes real financial transactions, and never collects real credentials (OTPs, PINs, CVVs, passwords, or full card numbers).
+
+---
+
+## Product Overview
+
+A customer can explain a payment problem using push-to-talk voice or text input. DisputeLine:
+
+1. Interprets the customer's issue and extracts structured dispute details.
+2. Asks targeted follow-up questions when required information is missing or ambiguous.
+3. Searches a synthetic banking transaction database scoped strictly to the session's authorized synthetic account (supporting approximate amount and date matching).
+4. Presents real matching transaction records and requires explicit customer selection.
+5. Collects the customer's dispute explanation and prepares a versioned structured dispute draft.
+6. Displays the draft for review and requires explicit confirmation bound to the exact current draft version.
+7. Creates an idempotent simulated dispute case only after valid confirmation.
+8. Persists all messages, workflow state transitions, model calls, tool executions, errors, handoffs, and case records for inspection in an internal **Operations Console**.
+
+---
+
+## Locked Technology Stack
+
+| Layer | Technology |
+| --- | --- |
+| **Frontend** | React, TypeScript, Vite, Tailwind CSS, Lucide icons, Fetch API |
+| **Backend** | Python 3.11, FastAPI, Pydantic, SQLAlchemy, SQLite, Pytest |
+| **AI** | Google Gemini API (backend-only, Pydantic-validated structured outputs, model configurable via environment variables) |
+| **Voice** | Browser `SpeechRecognition` (push-to-talk input), Browser `SpeechSynthesis` (spoken responses), text input fallback |
+| **Dev Environment** | Windows, PowerShell-compatible workflows |
+
+> **Voice Scope Note:** Voice interaction uses browser-native push-to-talk `SpeechRecognition` and `SpeechSynthesis` with explicit text fallback and graceful handling of unsupported browsers or microphone errors. It is **not** full-duplex real-time voice streaming.
+
+---
+
+## Monorepo Structure
+
+```text
+disputeline-ai/
+├── frontend/          # React + TypeScript + Vite + Tailwind CSS client (Customer Portal & Operations Console)
+├── backend/           # Python + FastAPI + SQLAlchemy + Pydantic backend, Gemini integration, SQLite DB, Pytest suite
+├── docs/              # Architecture, design decisions, incremental build plan, and acceptance criteria
+├── screenshots/       # Verified UI and Operations Console screenshots captured during milestones
+├── demo/              # Curated synthetic scenarios, demo walkthrough scripts, and reproducible sample payloads
+├── .gitignore         # Root ignore rules for Python, Node/Vite, SQLite databases, and environment secrets
+└── README.md          # Project overview and setup guide
+```
+
+---
+
+## Core Architectural Guarantees
+
+- **Backend owns business logic:** Gemini interprets natural language, extracts fields, classifies issues, and suggests conversational next actions; the FastAPI backend owns state transitions, validation, transaction lookups, draft versioning, confirmation checks, idempotent case creation, and persistence.
+- **Transaction integrity:** Searches are restricted to the active session's authorized synthetic account using real database records. Multiple matches require explicit selection, and the backend verifies that any selected transaction ID was actually returned in that conversation's search results. Match scores are never treated as proof of fraud.
+- **Confirmation integrity:** Cases are never created without explicit confirmation tied to the exact current draft version. Any material edit invalidates prior confirmation. Case creation is idempotent to prevent duplicates.
+- **Observability without fabrication:** All operational metrics, timelines, failures, handoffs, and evaluations come exclusively from persisted backend records. Hidden model chain-of-thought is never displayed.
+- **Security by design:** API keys remain strictly on the backend. Never request or store OTPs, UPI/ATM PINs, CVVs, passwords, or full card numbers.
+
+---
+
+## Documentation
+
+- [Architecture](docs/architecture.md) — System boundaries, proposed module tree, state machine, data model, and observability pipeline.
+- [Design Decisions](docs/design-decisions.md) — Key engineering trade-offs, invariants, and deferred milestone decisions.
+- [Build Plan](docs/build-plan.md) — Incremental, verifiable milestone plan.
+- [Acceptance Criteria](docs/acceptance-criteria.md) — End-to-end functional, security, and operational verification checklist.
+
+---
+
+## Local Environment Notes (Windows)
+
+This repository is currently at **Milestone 0 (Project Initialization)** — documentation and directory scaffolding only. Application code and dependencies will be added incrementally in subsequent milestones.
+
+Verified host environment notes for Windows PowerShell:
+- **Python:** Invoked via `py` (`Python 3.11.6`), as bare `python` may resolve to the Windows Store App Execution Alias if enabled. Future backend virtual environments should use `backend/.venv/Scripts/python.exe`.
+- **Node.js / npm:** Node `v24.12.0` and npm `11.7.0`. If PowerShell's execution policy blocks `npm.ps1`, run `npm.cmd` in PowerShell or configure `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
