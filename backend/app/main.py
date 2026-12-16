@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
@@ -67,6 +68,46 @@ def create_app(
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": error_payload},
+        )
+
+    @application.exception_handler(RequestValidationError)
+    async def handle_request_validation_error(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        # Omit raw user input from error responses so sensitive values are never echoed back.
+        safe_fields = [
+            {
+                "loc": [str(part) for part in err.get("loc", ())],
+                "type": err.get("type", "validation_error"),
+                "msg": err.get("msg", "Invalid input"),
+            }
+            for err in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "REQUEST_VALIDATION_FAILED",
+                    "message": "Request validation failed.",
+                    "details": {"fields": safe_fields},
+                }
+            },
+        )
+
+    @application.exception_handler(Exception)
+    async def handle_unexpected_error(
+        _request: Request,
+        _exc: Exception,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "code": "INTERNAL_SERVER_ERROR",
+                    "message": "An unexpected internal error occurred.",
+                }
+            },
         )
 
     application.add_middleware(

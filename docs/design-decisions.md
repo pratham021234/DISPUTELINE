@@ -80,6 +80,13 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-11: Pre-Persistence Credential Rejection & Pattern Limitations (Milestone 2.1)
+
+- **Decision:** `MessageService.validate_and_normalize` runs `detect_sensitive_data` before persisting any `Message`, rejecting messages with identifiable OTPs, UPI/ATM PINs, CVVs, explicit password assignments, or 13–19 digit card numbers (`422 SENSITIVE_DATA_REJECTED`) and recording only the detected category names in `VALIDATION_FAILED`. `RequestValidationError` and unhandled exception handlers also omit raw request inputs, SQL statements, and tracebacks.
+- **Trade-off & Limitation:** Precision regex rules avoid false positives on ordinary dispute statements (e.g., *"I never received an OTP"* or *"card ending in 4321"*), but pattern-based detection cannot guarantee catching every obfuscated, spelled-out, or multi-turn secret; it is a defense-in-depth guardrail rather than complete DLP.
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

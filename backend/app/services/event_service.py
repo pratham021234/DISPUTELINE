@@ -1,19 +1,13 @@
 from __future__ import annotations
 
-import re
 from enum import Enum
 
 from sqlalchemy.orm import Session
 
 from app.models.agent_event import AgentEvent
+from app.services.sensitive_data import redact_sensitive_text
 
 _MAX_SUMMARY_LENGTH = 240
-_SENSITIVE_PATTERNS = (
-    # Mask long digit runs (potential card/account numbers) while preserving short IDs/amounts
-    re.compile(r"\b\d{12,19}\b"),
-    # Redact explicit OTP / PIN / CVV / password mentions followed by digits/tokens
-    re.compile(r"(?i)\b(otp|upi\s*pin|atm\s*pin|pin|cvv|password)\b\s*[:=]?\s*\S+"),
-)
 
 
 class EventType(str, Enum):
@@ -36,9 +30,7 @@ def sanitize_summary(text: str | None) -> str | None:
     """Redact potential sensitive patterns and bound summary length for safe audit logging."""
     if text is None:
         return None
-    cleaned = " ".join(text.split())
-    for pattern in _SENSITIVE_PATTERNS:
-        cleaned = pattern.sub("[REDACTED]", cleaned)
+    cleaned = redact_sensitive_text(" ".join(text.split()))
     if len(cleaned) > _MAX_SUMMARY_LENGTH:
         return cleaned[: _MAX_SUMMARY_LENGTH - 3] + "..."
     return cleaned

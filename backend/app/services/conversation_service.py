@@ -4,7 +4,7 @@ import secrets
 import time
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.conversation import Conversation
@@ -71,6 +71,13 @@ class ConversationService:
                 return conversation
             except IntegrityError:
                 db.rollback()
+            except SQLAlchemyError as exc:
+                db.rollback()
+                raise DisputeLineError(
+                    code="CONVERSATION_CREATION_FAILED",
+                    message="Unable to create conversation due to a storage error.",
+                    status_code=500,
+                ) from exc
 
         raise DisputeLineError(
             code="SESSION_GENERATION_CONFLICT",

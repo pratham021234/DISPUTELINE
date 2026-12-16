@@ -169,7 +169,7 @@ stateDiagram-v2
 2. **Every transition is audited:** `ConversationStateMachine.transition(...)` updates `conversations.current_state` and `updated_at`, and records a `STATE_TRANSITION` `AgentEvent` containing the previous state, target state, and concise reason. Rejected transitions record `VALIDATION_FAILED` and raise `InvalidStateTransitionError`.
 3. **No skipping to case creation:** `COMPLETED` is reachable only via `CONFIRMATION` once draft/case services are added in Milestone 3+.
 4. **Candidate validation (Milestone 3+):** Transitioning out of `TRANSACTION_SELECTION` will require a verified candidate ID returned for that conversation and account.
-5. **Sensitive data guard:** `EventService.sanitize_summary` redacts potential OTPs, PINs, CVVs, passwords, and long card-like digit sequences from persisted event summaries.
+5. **Sensitive data guard:** `sensitive_data.detect_sensitive_data` inspects inbound customer messages *before persistence* and rejects identifiable OTPs, UPI/ATM PINs, CVVs, passwords, and 13–19 digit payment-card numbers (`422 SENSITIVE_DATA_REJECTED`), recording only a sanitized `VALIDATION_FAILED` category event without persisting or echoing the raw value. `EventService.sanitize_summary` also redacts matching patterns from audit summaries. Because pattern-based detection cannot guarantee catching every obfuscated or context-dependent secret, it serves as a defense-in-depth guardrail alongside UI/prompt warnings.
 
 ### Conversation API Endpoints (Milestone 2)
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import NoReturn
 
 from sqlalchemy.orm import Session
 
@@ -122,6 +123,28 @@ class ConversationStateMachine:
             return False
         return to_state in ALLOWED_TRANSITIONS.get(from_state, frozenset())
 
+    @staticmethod
+    def _record_transition_failure(
+        db: Session,
+        *,
+        conversation_id: int,
+        from_state: str,
+        to_state: str,
+        output_summary: str,
+        reason: str,
+    ) -> NoReturn:
+        EventService.record_event(
+            db,
+            conversation_id=conversation_id,
+            event_type=EventType.VALIDATION_FAILED,
+            event_status=EventStatus.FAILED,
+            input_summary=f"from={from_state}, to={to_state}",
+            output_summary=output_summary,
+            error_code="INVALID_STATE_TRANSITION",
+        )
+        db.flush()
+        raise InvalidStateTransitionError(from_state, to_state, reason)
+
     @classmethod
     def transition(
         cls,
@@ -130,25 +153,20 @@ class ConversationStateMachine:
         target_state: ConversationState | str,
         *,
         reason: str,
-        commit_on_failure: bool = True,
     ) -> ConversationState:
-        """Validate and apply a state transition, recording an observable AgentEvent."""
+        """Validate and stage a state transition plus its observable AgentEvent in the active transaction."""
         previous_state_raw = conversation.current_state
         try:
             current = cls.parse_state(previous_state_raw)
         except InvalidStateTransitionError:
-            EventService.record_event(
+            cls._record_transition_failure(
                 db,
                 conversation_id=conversation.id,
-                event_type=EventType.VALIDATION_FAILED,
-                event_status=EventStatus.FAILED,
-                input_summary=f"from={previous_state_raw}, to={target_state}",
+                from_state=previous_state_raw,
+                to_state=str(target_state),
                 output_summary="Invalid current conversation state",
-                error_code="INVALID_STATE_TRANSITION",
+                reason=f"Unknown conversation state '{previous_state_raw}'.",
             )
-            if commit_on_failure:
-                db.commit()
-            raise
 
         try:
             target = (
@@ -157,52 +175,40 @@ class ConversationStateMachine:
                 else cls.parse_state(target_state)
             )
         except InvalidStateTransitionError:
-            EventService.record_event(
+            cls._record_transition_failure(
                 db,
                 conversation_id=conversation.id,
-                event_type=EventType.VALIDATION_FAILED,
-                event_status=EventStatus.FAILED,
-                input_summary=f"from={current.value}, to={target_state}",
+                from_state=current.value,
+                to_state=str(target_state),
                 output_summary=f"Rejected unknown target state '{target_state}'",
-                error_code="INVALID_STATE_TRANSITION",
+                reason=f"Unknown target state '{target_state}'.",
             )
-            if commit_on_failure:
-                db.commit()
-            raise
 
         if current in TERMINAL_STATES:
             failure_reason = (
                 f"Cannot transition from terminal state '{current.value}' to '{target.value}'."
             )
-            EventService.record_event(
+            cls._record_transition_failure(
                 db,
                 conversation_id=conversation.id,
-                event_type=EventType.VALIDATION_FAILED,
-                event_status=EventStatus.FAILED,
-                input_summary=f"from={current.value}, to={target.value}",
+                from_state=current.value,
+                to_state=target.value,
                 output_summary=failure_reason,
-                error_code="INVALID_STATE_TRANSITION",
+                reason=failure_reason,
             )
-            if commit_on_failure:
-                db.commit()
-            raise InvalidStateTransitionError(current.value, target.value, failure_reason)
 
         if not cls.can_transition(current, target):
             failure_reason = (
                 f"Transition from '{current.value}' to '{target.value}' is not permitted."
             )
-            EventService.record_event(
+            cls._record_transition_failure(
                 db,
                 conversation_id=conversation.id,
-                event_type=EventType.VALIDATION_FAILED,
-                event_status=EventStatus.FAILED,
-                input_summary=f"from={current.value}, to={target.value}",
+                from_state=current.value,
+                to_state=target.value,
                 output_summary=failure_reason,
-                error_code="INVALID_STATE_TRANSITION",
+                reason=failure_reason,
             )
-            if commit_on_failure:
-                db.commit()
-            raise InvalidStateTransitionError(current.value, target.value, failure_reason)
 
         conversation.current_state = target.value
         conversation.updated_at = utc_now()
