@@ -69,10 +69,62 @@ disputeline-ai/
 
 ---
 
+## Backend Setup & Commands (Milestone 1 — Windows PowerShell)
+
+All commands below assume you are in the `backend\` directory (`cd backend`) using Windows PowerShell. Use the virtual environment's Python executable (`.\.venv\Scripts\python.exe`) rather than bare `python` or `pip`.
+
+### 1. Create Virtual Environment & Install Dependencies
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+### 2. Environment Configuration
+
+Copy the documented example file if you want local overrides (safe defaults work out of the box):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Configuration variables supported in `backend/.env`:
+- `APP_NAME` (default: `disputeline-api`)
+- `APP_ENV` (default: `development`)
+- `DATABASE_URL` (default: `sqlite:///./data/disputeline.db`, resolved under `backend/data/`)
+- `FRONTEND_ORIGIN` (default: `http://localhost:5173`)
+
+### 3. Initialize Database & Seed Synthetic Data
+
+Database initialization creates missing tables non-destructively (it never drops or resets existing records):
+
+```powershell
+.\.venv\Scripts\python.exe -m app.core.database
+.\.venv\Scripts\python.exe -m app.seed.seed_demo_data
+```
+
+### 4. Start the FastAPI Server
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Verify health endpoints:
+- `GET http://127.0.0.1:8000/health`
+- `GET http://127.0.0.1:8000/health/db`
+
+### 5. Run Backend Tests
+
+Tests run against isolated temporary SQLite databases and do not modify `backend/data/disputeline.db`:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
+---
+
 ## Local Environment Notes (Windows)
 
-This repository is currently at **Milestone 0 (Project Initialization)** — documentation and directory scaffolding only. Application code and dependencies will be added incrementally in subsequent milestones.
-
 Verified host environment notes for Windows PowerShell:
-- **Python:** Invoked via `py` (`Python 3.11.6`), as bare `python` may resolve to the Windows Store App Execution Alias if enabled. Future backend virtual environments should use `backend/.venv/Scripts/python.exe`.
+- **Python:** Invoked via `py` (`Python 3.11.6`), as bare `python` may resolve to the Windows Store App Execution Alias if enabled. Backend virtual environments use `backend/.venv/Scripts/python.exe`.
 - **Node.js / npm:** Node `v24.12.0` and npm `11.7.0`. If PowerShell's execution policy blocks `npm.ps1`, run `npm.cmd` in PowerShell or configure `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.

@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_DATA_DIR = BACKEND_DIR / "data"
+DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "disputeline.db"
+
+
+class Settings(BaseSettings):
+    """Application configuration loaded from environment variables and optional .env file."""
+
+    app_name: str = Field(default="disputeline-api", alias="APP_NAME")
+    app_env: str = Field(default="development", alias="APP_ENV")
+    database_url: str = Field(
+        default=f"sqlite:///{DEFAULT_DB_PATH.as_posix()}",
+        alias="DATABASE_URL",
+    )
+    frontend_origin: str = Field(default="http://localhost:5173", alias="FRONTEND_ORIGIN")
+
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings."""
+    return Settings()
+
+
+settings = get_settings()

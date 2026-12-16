@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from collections.abc import Generator
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy.engine.url import make_url
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import BACKEND_DIR, settings
+from app.models.base import Base
+
+
+def resolve_database_url(database_url: str) -> str:
+    """Resolve relative file-backed SQLite URLs consistently against backend/."""
+    url = make_url(database_url)
+    if url.get_backend_name() != "sqlite":
+        return database_url
+
+    db_path_str = url.database
+    if not db_path_str or db_path_str == ":memory:":
+        return database_url
+
+    db_path = Path(db_path_str)
+    if not db_path.is_absolute():
+        db_path = (BACKEND_DIR / db_path).resolve()
+        return f"sqlite:///{db_path.as_posix()}"
+    return database_url
+
+
+def ensure_sqlite_directory(database_url: str) -> None:
+    """Create the parent directory for a file-backed SQLite database URL if missing."""
+    url = make_url(resolve_database_url(database_url))
+    if url.get_backend_name() != "sqlite":
+        return
+
+    db_path_str = url.database
+    if not db_path_str or db_path_str == ":memory:":
+        return
+
+    Path(db_path_str).parent.mkdir(parents=True, exist_ok=True)
+
+
+def create_db_engine(database_url: str | None = None) -> Engine:
+    """Create a SQLAlchemy engine configured for SQLite integrity and directory safety."""
+    resolved_url = resolve_database_url(database_url or settings.database_url)
+    ensure_sqlite_directory(resolved_url)
+
+    url = make_url(resolved_url)
+    connect_args: dict[str, Any] = {}
+    if url.get_backend_name() == "sqlite":
+        connect_args["check_same_thread"] = False
+
+    db_engine = create_engine(
+        resolved_url,
+        connect_args=connect_args,
+        future=True,
+    )
+
+    if url.get_backend_name() == "sqlite":
+        @event.listens_for(db_engine, "connect")
+        def _set_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    return db_engine
+
+
+def create_session_factory(target_engine: Engine) -> sessionmaker[Session]:
+    """Create a SQLAlchemy session factory bound to the provided engine."""
+    return sessionmaker(
+        bind=target_engine,
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+
+engine = create_db_engine()
+SessionLocal = create_session_factory(engine)
+
+
+def init_db(target_engine: Engine | None = None) -> None:
+    """Create missing database tables non-destructively."""
+    import app.models  # noqa: F401 - ensures all ORM models are registered on Base.metadata
+
+    active_engine = target_engine or engine
+    ensure_sqlite_directory(str(active_engine.url))
+    Base.metadata.create_all(bind=active_engine)
+
+
+def check_database_connection(target_engine: Engine | None = None) -> tuple[bool, str | None]:
+    """Execute a lightweight query to verify live database connectivity."""
+    active_engine = target_engine or engine
+    try:
+        with active_engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return True, None
+    except Exception as exc:  # pragma: no cover - verified via explicit failure test
+        return False, type(exc).__name__
+
+
+def get_db() -> Generator[Session, None, None]:
+    """FastAPI dependency yielding a scoped SQLAlchemy session."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    init_db()
+    print(f"Database initialized at: {engine.url}")
