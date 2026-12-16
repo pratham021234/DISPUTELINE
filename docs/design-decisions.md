@@ -61,12 +61,26 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ## DD-08: Real Persisted Data Only in the Operations Console
 
-- **Decision:** Every metric, timeline, failure count, handoff queue, and evaluation result in the Operations Console is computed from SQLite tables (`workflow_events`, `model_calls`, `tool_executions`, `dispute_cases`, `handoffs`, `evaluation_runs`).
+- **Decision:** Every metric, timeline, failure count, handoff queue, and evaluation result in the Operations Console is computed from SQLite tables (`agent_events` / observability tables, `dispute_cases`, etc.).
 - **Rationale:** Zero fabricated KPIs or mock logs; if no conversations or failures have occurred yet, the console accurately shows empty/zero states.
+
+---
+
+## DD-09: Demo Session References vs. Production Authentication (Milestone 2)
+
+- **Decision:** Conversations use server-generated unpredictable `session_reference` tokens (`sess_` + 24 bytes URL-safe randomness) bound server-side to synthetic account `DEMO-ACCT-001`. Endpoints never accept a client-supplied `account_id` and always scope queries by `(session_reference, account_id)`.
+- **Limitation:** `session_reference` is an opaque session identifier for the simulation, **not** a production authentication or authorization system (no user login, OAuth, or fake JWT layer).
+
+---
+
+## DD-10: Public Role Enforcement & Audit Persistence on Validation Failures (Milestone 2)
+
+- **Decision:** `MessageService` validates `role == "customer"`, non-empty trimmed content, null-byte absence, and maximum length (`2000` chars) inside the service layer rather than relying solely on Pydantic request rejection, and commits a `VALIDATION_FAILED` `AgentEvent` before raising `MessageValidationError` (`422`) or `ConversationTerminalError` (`409`).
+- **Rationale:** Ensures customers cannot impersonate `assistant` or `system` messages while keeping rejected validation attempts observable in `agent_events` without fabricating AI replies.
 
 ---
 
 ## Open Decisions to Confirm Before Relevant Milestones
 
-1. **Demo Session & Account Selection (Milestone 1/5):** For the Customer Portal demo, should the user start a conversation as a selectable synthetic customer persona (from a safe dropdown of demo accounts, returning an opaque `session_token` bound server-side to that account) or default to a primary synthetic account with an optional persona switcher? We will confirm this trade-off before locking Milestone 1/5.
-2. **Approximate Matching Thresholds (Milestone 2):** Default tolerances (e.g., amount tolerance ±5% or ±$2.00, date window ±5 days) will be configurable in backend settings and surfaced read-only in Operations Console Settings.
+1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.
+2. **Approximate Matching Thresholds (Milestone 3+):** Default tolerances (e.g., amount tolerance ±5% or ±2.00, date window ±5 days) will be configurable in backend settings and surfaced read-only in Operations Console Settings.

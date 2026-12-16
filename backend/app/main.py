@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+from collections.abc import Generator
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
+from app.api.routes.conversations import router as conversations_router
 from app.api.routes.health import get_db_engine
 from app.api.routes.health import router as health_router
 from app.core.config import Settings, get_settings
+from app.core.database import create_session_factory, get_db, init_db
 from app.core.database import engine as default_engine
-from app.core.database import init_db
+from app.services.exceptions import DisputeLineError
 
 
 def create_app(
@@ -36,7 +41,33 @@ def create_app(
     )
 
     if db_engine is not None:
+        session_factory = create_session_factory(resolved_engine)
+
+        def _get_test_db() -> Generator[Session, None, None]:
+            db = session_factory()
+            try:
+                yield db
+            finally:
+                db.close()
+
         application.dependency_overrides[get_db_engine] = lambda: resolved_engine
+        application.dependency_overrides[get_db] = _get_test_db
+
+    @application.exception_handler(DisputeLineError)
+    async def handle_disputeline_error(
+        _request: Request,
+        exc: DisputeLineError,
+    ) -> JSONResponse:
+        error_payload: dict[str, object] = {
+            "code": exc.code,
+            "message": exc.message,
+        }
+        if exc.details:
+            error_payload["details"] = exc.details
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": error_payload},
+        )
 
     application.add_middleware(
         CORSMiddleware,
@@ -47,6 +78,7 @@ def create_app(
     )
 
     application.include_router(health_router)
+    application.include_router(conversations_router)
     return application
 
 

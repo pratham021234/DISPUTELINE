@@ -112,10 +112,53 @@ Database initialization creates missing tables non-destructively (it never drops
 Verify health endpoints:
 - `GET http://127.0.0.1:8000/health`
 - `GET http://127.0.0.1:8000/health/db`
+- OpenAPI docs: `http://127.0.0.1:8000/docs`
 
-### 5. Run Backend Tests
+### 5. Conversation Engine API Examples (Milestone 2)
 
-Tests run against isolated temporary SQLite databases and do not modify `backend/data/disputeline.db`:
+> Note: `session_reference` is a demo session identifier bound server-side to `DEMO-ACCT-001`, not production authentication. No AI responses are generated in Milestone 2.
+
+```powershell
+# 1. Start a new conversation (initial state: GREETING)
+$conv = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations"
+$conv | ConvertTo-Json
+
+# 2. Submit a customer message (transitions GREETING -> ISSUE_COLLECTION)
+$body = @{ role = "customer"; content = "I was charged twice at UrbanBite Kitchen." } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/messages" -ContentType "application/json" -Body $body | ConvertTo-Json
+
+# 3. Inspect conversation state and chronological message history
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)" | ConvertTo-Json
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/messages?limit=50&offset=0" | ConvertTo-Json
+```
+
+Example `POST /api/v1/conversations` response (`201 Created`):
+
+```json
+{
+  "id": 1,
+  "session_reference": "sess_example_opaque_token",
+  "current_state": "GREETING",
+  "status": "ACTIVE",
+  "created_at": "2026-12-16T07:00:00Z",
+  "updated_at": "2026-12-16T07:00:00Z"
+}
+```
+
+Example `POST /api/v1/conversations/{session_reference}/messages` response (`201 Created`):
+
+```json
+{
+  "id": 1,
+  "role": "customer",
+  "content": "I was charged twice at UrbanBite Kitchen.",
+  "created_at": "2026-12-16T07:00:05Z"
+}
+```
+
+### 6. Run Backend Tests
+
+Tests run against isolated SQLite databases and do not modify `backend/data/disputeline.db`:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest

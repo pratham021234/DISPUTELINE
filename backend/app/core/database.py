@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.core.config import BACKEND_DIR, settings
 from app.models.base import Base
@@ -49,13 +50,17 @@ def create_db_engine(database_url: str | None = None) -> Engine:
 
     url = make_url(resolved_url)
     connect_args: dict[str, Any] = {}
+    engine_kwargs: dict[str, Any] = {}
     if url.get_backend_name() == "sqlite":
         connect_args["check_same_thread"] = False
+        if url.database == ":memory:":
+            engine_kwargs["poolclass"] = StaticPool
 
     db_engine = create_engine(
         resolved_url,
         connect_args=connect_args,
         future=True,
+        **engine_kwargs,
     )
 
     if url.get_backend_name() == "sqlite":

@@ -63,26 +63,29 @@ flowchart LR
 disputeline-ai/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py                 # FastAPI app entry point, CORS, router registration
-│   │   ├── config.py               # Environment-driven settings (Gemini model, DB URL, tolerances)
-│   │   ├── db/
-│   │   │   ├── base.py             # SQLAlchemy engine, session lifecycle, Base metadata
-│   │   │   ├── models.py           # ORM models (accounts, transactions, conversations, events, drafts, cases, evals)
-│   │   │   └── seed.py             # Deterministic synthetic banking data seeder
-│   │   ├── schemas/                # Pydantic request/response & LLM structured output schemas
+│   │   ├── main.py                 # FastAPI app entry point, CORS, error handlers, router registration
+│   │   ├── core/
+│   │   │   ├── config.py           # Environment-driven settings (DB URL, app env, CORS)
+│   │   │   └── database.py         # SQLAlchemy engine, session lifecycle, init_db, health check
+│   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, dispute_drafts, dispute_cases)
+│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation)
+│   │   ├── seed/
+│   │   │   └── seed_demo_data.py   # Deterministic synthetic banking data seeder
 │   │   ├── services/
-│   │   │   ├── orchestrator.py     # Backend-owned state machine & turn coordinator
-│   │   │   ├── gemini_client.py    # Gemini API adapter with Pydantic parsing & failure logging
-│   │   │   ├── transaction_service.py # Scoped approximate search & candidate validation
-│   │   │   ├── draft_service.py    # Structured draft creation, versioning, material change detection
-│   │   │   ├── case_service.py     # Explicit confirmation gate & idempotent case creation
-│   │   │   ├── observability.py    # Event, tool execution, model call, and handoff persistence
-│   │   │   └── evaluation.py       # Offline/replay evaluation runner against persisted scenarios
+│   │   │   ├── exceptions.py       # Structured domain exceptions mapped to HTTP errors
+│   │   │   ├── event_service.py    # Sanitized observable AgentEvent persistence
+│   │   │   ├── conversation_state_machine.py # Backend-owned deterministic state machine
+│   │   │   ├── conversation_service.py       # Session creation, account scoping, ownership checks
+│   │   │   └── message_service.py  # Message validation, normalization, persistence, history
+│   │   │   # Planned in Milestones 3-5: transaction_service.py, draft_service.py, case_service.py, gemini_client.py, evaluation.py
 │   │   └── api/
-│   │       ├── customer.py         # Customer intake endpoints (sessions, turns, select tx, confirm, cancel)
-│   │       └── ops.py              # Operations Console endpoints (overview, conversations, cases, quality, failures, eval, settings)
-│   ├── tests/                      # Pytest unit, state-machine, integrity, and API integration tests
-│   ├── pyproject.toml / requirements.txt
+│   │       └── routes/
+│   │           ├── health.py       # GET /health, GET /health/db
+│   │           └── conversations.py # /api/v1/conversations lifecycle & message endpoints
+│   │           # Planned in Milestones 3-5: ops.py, dispute draft/case routes
+│   ├── tests/                      # Pytest unit, state-machine, isolation, and API tests
+│   ├── requirements.txt
+│   ├── pytest.ini
 │   └── .env.example
 ├── frontend/
 │   ├── src/
@@ -112,36 +115,77 @@ disputeline-ai/
 
 ## 4. Backend-Owned Conversation State Machine
 
-The backend is the single source of truth for conversation state. Gemini never mutates state directly; it returns a structured interpretation (`intent`, `extracted_entities`, `issue_category`, `missing_fields`, `suggested_response`, `handoff_recommended`), which the orchestrator validates against the current state before transitioning.
+The backend is the single source of truth for conversation state (`backend/app/services/conversation_state_machine.py`). Neither clients nor future Gemini outputs can directly mutate `conversations.current_state`.
+
+### Initial Workflow States
+
+- `GREETING` (initial state on conversation creation)
+- `ISSUE_COLLECTION` (active once the customer submits an initial message)
+- `TRANSACTION_SEARCH` *(activated in Milestone 3+)*
+- `TRANSACTION_SELECTION` *(activated in Milestone 3+)*
+- `EXPLANATION_COLLECTION` *(activated in Milestone 3+)*
+- `DRAFT_REVIEW` *(activated in Milestone 3+)*
+- `CONFIRMATION` *(activated in Milestone 3+)*
+- `COMPLETED` *(terminal)*
+- `CANCELLED` *(terminal)*
+- `ERROR` *(recoverable error state -> `ISSUE_COLLECTION` or `CANCELLED`)*
 
 ```mermaid
 stateDiagram-v2
-    [*] --> INTAKE_STARTED
-    INTAKE_STARTED --> COLLECTING_DETAILS: Customer describes issue (missing search criteria)
-    INTAKE_STARTED --> CANDIDATE_SELECTION: Sufficient criteria & matches found
-    COLLECTING_DETAILS --> COLLECTING_DETAILS: Follow-up needed / no match yet (refine query)
-    COLLECTING_DETAILS --> CANDIDATE_SELECTION: Backend search returns candidates
-    CANDIDATE_SELECTION --> COLLECTING_DETAILS: Customer rejects matches / refines search
-    CANDIDATE_SELECTION --> COLLECTING_EXPLANATION: Customer selects verified candidate ID
-    COLLECTING_EXPLANATION --> DRAFT_READY: Required explanation collected & draft built
-    DRAFT_READY --> DRAFT_READY: Material draft edit (bumps version, clears confirmation)
-    DRAFT_READY --> CONFIRMED: Explicit confirmation matching current draft version
-    CONFIRMED --> CASE_CREATED: Idempotent case creation succeeds
-    INTAKE_STARTED --> HANDOFF_REQUIRED: Unsupported request / repeated failure / user requests human
-    COLLECTING_DETAILS --> HANDOFF_REQUIRED: Repeated search/model failure or escalation trigger
-    CANDIDATE_SELECTION --> HANDOFF_REQUIRED: Escalation trigger
-    COLLECTING_EXPLANATION --> HANDOFF_REQUIRED: Escalation trigger
-    DRAFT_READY --> CANCELLED: Customer cancels dispute
-    COLLECTING_DETAILS --> CANCELLED: Customer cancels dispute
-    CANDIDATE_SELECTION --> CANCELLED: Customer cancels dispute
+    [*] --> GREETING
+    GREETING --> ISSUE_COLLECTION: Customer submits initial message
+    ISSUE_COLLECTION --> TRANSACTION_SEARCH: Sufficient search criteria collected
+    TRANSACTION_SEARCH --> TRANSACTION_SELECTION: Candidate transactions returned
+    TRANSACTION_SEARCH --> ISSUE_COLLECTION: No match / refine query
+    TRANSACTION_SELECTION --> EXPLANATION_COLLECTION: Verified candidate selected
+    TRANSACTION_SELECTION --> ISSUE_COLLECTION: Customer rejects candidates
+    TRANSACTION_SELECTION --> TRANSACTION_SEARCH: Re-run search
+    EXPLANATION_COLLECTION --> DRAFT_REVIEW: Explanation collected & draft built
+    DRAFT_REVIEW --> CONFIRMATION: Ready for explicit confirmation
+    DRAFT_REVIEW --> EXPLANATION_COLLECTION: Edit requested
+    CONFIRMATION --> COMPLETED: Valid confirmation & idempotent case created
+    CONFIRMATION --> DRAFT_REVIEW: Material draft edit invalidates confirmation
+    GREETING --> CANCELLED
+    ISSUE_COLLECTION --> CANCELLED
+    TRANSACTION_SEARCH --> CANCELLED
+    TRANSACTION_SELECTION --> CANCELLED
+    EXPLANATION_COLLECTION --> CANCELLED
+    DRAFT_REVIEW --> CANCELLED
+    CONFIRMATION --> CANCELLED
+    GREETING --> ERROR
+    ISSUE_COLLECTION --> ERROR
+    TRANSACTION_SEARCH --> ERROR
+    TRANSACTION_SELECTION --> ERROR
+    EXPLANATION_COLLECTION --> ERROR
+    DRAFT_REVIEW --> ERROR
+    CONFIRMATION --> ERROR
+    ERROR --> ISSUE_COLLECTION
+    ERROR --> CANCELLED
 ```
 
 ### State Invariants
 
-1. **No skipping to case creation:** `CASE_CREATED` is reachable only from `CONFIRMED`, which itself requires an explicit confirmation action referencing the exact active `draft_version` (and material content hash) in `DRAFT_READY`.
-2. **Candidate validation:** Transitioning out of `CANDIDATE_SELECTION` requires `selected_transaction_id` to exist in the persisted `transaction_candidates` table for that `conversation_id` and belong to that conversation's authorized `account_id`.
-3. **Material change invalidation:** Any update to dispute category, selected transaction, disputed amount, or customer explanation increments `draft_version`, updates `content_hash`, invalidates any prior confirmation record, and returns the state to `DRAFT_READY`.
-4. **Sensitive data guard:** Input sanitization and policy checks reject or redact accidental sensitive patterns and ensure prompts never solicit OTPs, PINs, CVVs, passwords, or full card numbers.
+1. **Terminal states are final:** `COMPLETED` and `CANCELLED` have zero outgoing transitions. New customer messages to a terminal conversation are rejected with `409 Conflict` (`CONVERSATION_TERMINAL_STATE`).
+2. **Every transition is audited:** `ConversationStateMachine.transition(...)` updates `conversations.current_state` and `updated_at`, and records a `STATE_TRANSITION` `AgentEvent` containing the previous state, target state, and concise reason. Rejected transitions record `VALIDATION_FAILED` and raise `InvalidStateTransitionError`.
+3. **No skipping to case creation:** `COMPLETED` is reachable only via `CONFIRMATION` once draft/case services are added in Milestone 3+.
+4. **Candidate validation (Milestone 3+):** Transitioning out of `TRANSACTION_SELECTION` will require a verified candidate ID returned for that conversation and account.
+5. **Sensitive data guard:** `EventService.sanitize_summary` redacts potential OTPs, PINs, CVVs, passwords, and long card-like digit sequences from persisted event summaries.
+
+### Conversation API Endpoints (Milestone 2)
+
+| Method | Path | Purpose | Status Codes |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/conversations` | Create a new conversation bound to `DEMO-ACCT-001` in `GREETING` state | `201`, `503` |
+| `GET` | `/api/v1/conversations/{session_reference}` | Retrieve current state and status for an owned conversation | `200`, `404` |
+| `POST` | `/api/v1/conversations/{session_reference}/messages` | Validate, normalize, and persist a `customer` message (no fabricated AI reply) | `201`, `404`, `409`, `422` |
+| `GET` | `/api/v1/conversations/{session_reference}/messages` | Retrieve paginated chronological messages (`limit` 1–200, `offset` >= 0) | `200`, `404`, `422` |
+
+### Standardized Error Format & Event Naming
+
+- Domain errors inherit from `DisputeLineError` and serialize as:
+  `{"error": {"code": "<ERROR_CODE>", "message": "<human-readable message>", "details": {...}}}`
+- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`.
+- Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
 
 ---
 
@@ -178,6 +222,7 @@ Every meaningful action is recorded in SQLite via SQLAlchemy in the same transac
 
 ## 7. Security & Access Control Principles
 
-1. **Session ownership enforcement:** Every customer endpoint verifies that the caller's session token owns the referenced `conversation_id` and derives `account_id` solely from the server-side conversation record.
-2. **Untrusted client inputs:** Frontend-supplied workflow states, match scores, draft summaries, or arbitrary transaction IDs are never trusted as authoritative.
-3. **Secret hygiene:** `GEMINI_API_KEY` is loaded only on the backend from environment variables, never logged, and never serialized to API responses or frontend bundles. Settings displayed in the Operations Console show masked/boolean configuration status only.
+1. **Session ownership & demo limitation:** Conversations are created with a cryptographically random `session_reference` (`sess_*`) bound server-side to the synthetic account `DEMO-ACCT-001`. Every conversation endpoint resolves the session through `ConversationService.get_owned_conversation`, verifying both `session_reference` and `account_id == DEMO-ACCT-001`. Note that `session_reference` is a demo session identifier, **not** production authentication (no JWT/OAuth/identity provider is used in this simulation).
+2. **Public role restriction:** Public `POST /api/v1/conversations/{session_reference}/messages` accepts only `role="customer"`, rejecting `"assistant"` or `"system"` impersonation with `422` (`DISALLOWED_MESSAGE_ROLE`) and recording `VALIDATION_FAILED`.
+3. **Untrusted client inputs:** Frontend-supplied account IDs, workflow states, match scores, draft summaries, or arbitrary transaction IDs are never trusted as authoritative. Public responses omit internal `account_id` and `conversation_id` foreign keys.
+4. **Secret hygiene:** `GEMINI_API_KEY` (when introduced in later milestones) is loaded only on the backend from environment variables, never logged, and never serialized to API responses or frontend bundles. Settings displayed in the Operations Console show masked/boolean configuration status only.

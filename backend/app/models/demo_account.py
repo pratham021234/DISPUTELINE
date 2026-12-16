@@ -31,6 +31,4 @@ class DemoAccount(Base):
     )
     conversations: Mapped[list[Conversation]] = relationship(
         back_populates="account",
-        cascade="all, delete-orphan",
-        passive_deletes=True,
     )

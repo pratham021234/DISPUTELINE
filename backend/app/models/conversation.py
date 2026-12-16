@@ -28,7 +28,7 @@ class Conversation(Base):
         nullable=False,
         index=True,
     )
-    current_state: Mapped[str] = mapped_column(String(64), nullable=False, default="INTAKE_STARTED")
+    current_state: Mapped[str] = mapped_column(String(64), nullable=False, default="GREETING")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVE", index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from pathlib import Path
 
 import pytest
 from sqlalchemy.engine import Engine
@@ -11,10 +10,9 @@ from app.core.database import create_db_engine, create_session_factory, init_db
 
 
 @pytest.fixture()
-def temp_db_engine(tmp_path: Path) -> Generator[Engine, None, None]:
-    """Provide an isolated temporary SQLite engine with initialized schema."""
-    db_file = tmp_path / "test_disputeline.db"
-    test_engine = create_db_engine(f"sqlite:///{db_file.as_posix()}")
+def temp_db_engine() -> Generator[Engine, None, None]:
+    """Provide an isolated in-memory SQLite engine with initialized schema per test."""
+    test_engine = create_db_engine("sqlite:///:memory:")
     init_db(test_engine)
     try:
         yield test_engine
