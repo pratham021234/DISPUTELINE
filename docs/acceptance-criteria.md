@@ -21,9 +21,9 @@ A milestone or final release is only complete when every relevant criterion belo
 
 ## 2. Architecture & Backend Authority
 
-- [ ] Gemini is called exclusively from the Python backend; zero API keys or Gemini SDK calls exist in `frontend/`.
-- [ ] Gemini model name is configurable via environment variable (`GEMINI_MODEL`).
-- [ ] All Gemini outputs are parsed and validated through Pydantic schemas.
+- [x] Gemini is called exclusively from the Python backend; zero API keys or Gemini SDK calls exist in `frontend/`.
+- [x] Gemini model name is configurable via environment variable (`GEMINI_MODEL`).
+- [x] All Gemini outputs are parsed and validated through Pydantic schemas.
 - [x] Backend enforces all state transitions (`ConversationStateMachine`); frontend-supplied workflow states or transitions out of terminal states (`COMPLETED`, `CANCELLED`) are rejected.
 - [x] Backend endpoints validate session ownership (`ConversationService.get_owned_conversation`) before reading or mutating any conversation and reject public `assistant`/`system` message role impersonation.
 - [x] Public conversation creation (`POST /api/v1/conversations`), retrieval (`GET /api/v1/conversations/{session_reference}`), and paginated chronological message persistence (`POST`/`GET .../messages`) work deterministically without exposing internal `account_id` or fabricating AI replies.

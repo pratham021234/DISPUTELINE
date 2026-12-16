@@ -93,6 +93,15 @@ Configuration variables supported in `backend/.env`:
 - `APP_ENV` (default: `development`)
 - `DATABASE_URL` (default: `sqlite:///./data/disputeline.db`, resolved under `backend/data/`)
 - `FRONTEND_ORIGIN` (default: `http://localhost:5173`)
+- `GEMINI_API_KEY` (optional backend-only Google Gemini API key; leave blank to run deterministic endpoints without AI)
+- `GEMINI_MODEL` (default: `gemini-2.5-flash`)
+- `GEMINI_TIMEOUT_SECONDS` (default: `15.0`)
+
+To set `GEMINI_API_KEY` in the current PowerShell session without modifying committed files:
+
+```powershell
+$env:GEMINI_API_KEY = "your-gemini-api-key"
+```
 
 ### 3. Initialize Database & Seed Synthetic Data
 
@@ -176,7 +185,17 @@ $selectBody = @{
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/transactions/select" -ContentType "application/json" -Body $selectBody | ConvertTo-Json -Depth 4
 ```
 
-### 7. Run Backend Tests
+### 7. Gemini Language Understanding API Example (Milestone 4)
+
+> Note: Gemini acts strictly as a structured language interpreter (`POST /api/v1/conversations/{session_reference}/interpret`). It never queries the database, mutates conversation state, selects transactions, or creates dispute cases. Confidence indicators represent language interpretation certainty only.
+
+```powershell
+# Assuming $conv and a persisted customer message ($msg.id) exist and GEMINI_API_KEY is set:
+$interpretBody = @{ message_id = $msg.id } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/interpret" -ContentType "application/json" -Body $interpretBody | ConvertTo-Json -Depth 5
+```
+
+### 8. Run Backend Tests
 
 Tests run against isolated SQLite databases and do not modify `backend/data/disputeline.db`:
 

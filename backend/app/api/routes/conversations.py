@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.models.conversation import Conversation
 from app.schemas.conversation import (
@@ -11,7 +12,13 @@ from app.schemas.conversation import (
     MessageListResponse,
     MessageResponse,
 )
+from app.schemas.understanding import InterpretMessageRequest, InterpretMessageResponse
 from app.services.conversation_service import ConversationService
+from app.services.conversation_understanding_service import (
+    CONFIDENCE_NOTE,
+    ConversationUnderstandingService,
+)
+from app.services.gemini_client import GeminiClientProtocol, get_gemini_client
 from app.services.message_service import MessageService
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
@@ -95,4 +102,33 @@ def list_messages(
         limit=limit,
         offset=offset,
         has_more=(offset + len(items)) < total,
+    )
+
+
+@router.post(
+    "/{session_reference}/interpret",
+    response_model=InterpretMessageResponse,
+)
+def interpret_message(
+    payload: InterpretMessageRequest,
+    conversation: Conversation = Depends(get_owned_conversation_dep),
+    db: Session = Depends(get_db),
+    app_settings: Settings = Depends(get_settings),
+    gemini_client: GeminiClientProtocol = Depends(get_gemini_client),
+) -> InterpretMessageResponse:
+    """Interpret a persisted customer message into structured dispute metadata via Gemini."""
+    interpretation, model_name = ConversationUnderstandingService.interpret_message(
+        db,
+        conversation,
+        message_id=payload.message_id,
+        gemini_client=gemini_client,
+        app_settings=app_settings,
+    )
+    return InterpretMessageResponse(
+        session_reference=conversation.session_reference,
+        message_id=payload.message_id,
+        current_state=conversation.current_state,
+        model=model_name,
+        confidence_note=CONFIDENCE_NOTE,
+        interpretation=interpretation,
     )

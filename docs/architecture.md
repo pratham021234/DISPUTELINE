@@ -68,24 +68,26 @@ disputeline-ai/
 │   │   │   ├── config.py           # Environment-driven settings (DB URL, app env, CORS)
 │   │   │   └── database.py         # SQLAlchemy engine, session lifecycle, init_db, health check
 │   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, transaction_candidates, dispute_drafts, dispute_cases)
-│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search)
+│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding)
 │   │   ├── seed/
 │   │   │   └── seed_demo_data.py   # Deterministic synthetic banking data seeder
 │   │   ├── services/
 │   │   │   ├── exceptions.py       # Structured domain exceptions mapped to HTTP errors
-│   │   │   ├── sensitive_data.py   # Pre-persistence credential pattern detector & redactor
+│   │   │   ├── sensitive_data.py   # Pre-persistence credential & solicitation detector / redactor
 │   │   │   ├── event_service.py    # Sanitized observable AgentEvent persistence
 │   │   │   ├── conversation_state_machine.py # Backend-owned deterministic state machine
 │   │   │   ├── conversation_service.py       # Session creation, account scoping, ownership checks
 │   │   │   ├── message_service.py  # Message validation, normalization, persistence, history
-│   │   │   └── transaction_search_service.py # Account-scoped deterministic search, scoring, candidate selection
-│   │   │   # Planned in Milestones 4+: draft_service.py, case_service.py, gemini_client.py, evaluation.py
+│   │   │   ├── transaction_search_service.py # Account-scoped deterministic search, scoring, candidate selection
+│   │   │   ├── gemini_client.py    # Backend-only Google Gemini SDK adapter with timeout & error normalization
+│   │   │   └── conversation_understanding_service.py # Untrusted-message interpretation & Pydantic validation
+│   │   │   # Planned in Milestones 5+: draft_service.py, case_service.py, evaluation.py
 │   │   └── api/
 │   │       └── routes/
 │   │           ├── health.py       # GET /health, GET /health/db
-│   │           ├── conversations.py # /api/v1/conversations lifecycle & message endpoints
+│   │           ├── conversations.py # /api/v1/conversations lifecycle, messages & /interpret
 │   │           └── transactions.py  # /api/v1/conversations/{session_reference}/transactions/search & /select
-│   │           # Planned in Milestones 4+: ops.py, dispute draft/case routes
+│   │           # Planned in Milestones 5+: ops.py, dispute draft/case routes
 │   ├── tests/                      # Pytest unit, state-machine, isolation, and API tests
 │   ├── requirements.txt
 │   ├── pytest.ini
@@ -174,7 +176,7 @@ stateDiagram-v2
 4. **Candidate validation (Milestone 3+):** Transitioning out of `TRANSACTION_SELECTION` will require a verified candidate ID returned for that conversation and account.
 5. **Sensitive data guard:** `sensitive_data.detect_sensitive_data` inspects inbound customer messages *before persistence* and rejects identifiable OTPs, UPI/ATM PINs, CVVs, passwords, and 13–19 digit payment-card numbers (`422 SENSITIVE_DATA_REJECTED`), recording only a sanitized `VALIDATION_FAILED` category event without persisting or echoing the raw value. `EventService.sanitize_summary` also redacts matching patterns from audit summaries. Because pattern-based detection cannot guarantee catching every obfuscated or context-dependent secret, it serves as a defense-in-depth guardrail alongside UI/prompt warnings.
 
-### Conversation & Transaction API Endpoints (Milestones 2–3)
+### Conversation, Understanding & Transaction API Endpoints (Milestones 2–4)
 
 | Method | Path | Purpose | Status Codes |
 | --- | --- | --- | --- |
@@ -182,6 +184,7 @@ stateDiagram-v2
 | `GET` | `/api/v1/conversations/{session_reference}` | Retrieve current state and status for an owned conversation | `200`, `404` |
 | `POST` | `/api/v1/conversations/{session_reference}/messages` | Validate, normalize, and persist a `customer` message (no fabricated AI reply) | `201`, `404`, `409`, `422` |
 | `GET` | `/api/v1/conversations/{session_reference}/messages` | Retrieve paginated chronological messages (`limit` 1–200, `offset` >= 0) | `200`, `404`, `422` |
+| `POST` | `/api/v1/conversations/{session_reference}/interpret` | Interpret an existing customer message via Gemini without mutating state | `200`, `404`, `409`, `422`, `502`, `503`, `504` |
 | `POST` | `/api/v1/conversations/{session_reference}/transactions/search` | Account-scoped deterministic transaction search & candidate batch persistence | `200`, `404`, `409`, `422` |
 | `POST` | `/api/v1/conversations/{session_reference}/transactions/select` | Verify batch/candidate ownership and select transaction -> `EXPLANATION_COLLECTION` | `200`, `403`, `404`, `409`, `422` |
 
@@ -189,8 +192,16 @@ stateDiagram-v2
 
 - Domain errors inherit from `DisputeLineError` and serialize as:
   `{"error": {"code": "<ERROR_CODE>", "message": "<human-readable message>", "details": {...}}}`
-- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`.
+- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`.
 - Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
+
+### Gemini Language Understanding Boundary (Milestone 4 / Audited 4.1)
+
+- **Role & authority:** Gemini (`google-genai` SDK via `GoogleGeminiClient`) is used exclusively for natural-language classification (`IssueCategory`), transaction hint extraction (`ExtractedTransactionInfo`), clarification suggestions, and qualitative language-extraction indicators (`FieldConfidence`, `overall_confidence`). The backend exclusively owns workflow state, database access, transaction matching, candidate selection, and future draft/case operations.
+- **Untrusted input isolation:** Customer text undergoes NFKC/invisible-character normalization (`normalize_for_security_scan`) and is serialized inside a strict JSON envelope (`{"conversation_context": ..., "untrusted_customer_message": ...}`) with `<` and `>` escaped as `\u003c` and `\u003e` so literal or Unicode-obfuscated XML delimiters cannot break out of data framing. `SYSTEM_INSTRUCTION` explicitly instructs the model to treat that field as untrusted data only.
+- **Strict Pydantic validation:** `ConversationInterpretation` (`extra="forbid"`) validates controlled enums, positive 2-decimal `Decimal` amounts, ISO dates (2000–2100), `UPI`/`CARD` payment methods, bounded `[0.0, 1.0]` confidence floats, clarification consistency, and rejects sensitive credentials (including `AIza...` API-key patterns and zero-width obfuscated digits) or credential-solicitation phrasing (`502 INVALID_MODEL_OUTPUT`).
+- **Error handling & non-fabrication:** Missing `GEMINI_API_KEY` (`503 GEMINI_NOT_CONFIGURED`), timeouts (`504 GEMINI_TIMEOUT`), rate limits (`503 GEMINI_RATE_LIMITED`), upstream errors (`503 GEMINI_SERVICE_UNAVAILABLE`), and malformed model outputs (`502 INVALID_MODEL_OUTPUT`) return controlled errors without echoing raw customer text, secrets, or prompts, and log `UNDERSTANDING_FAILED` / `INVALID_MODEL_OUTPUT` in `agent_events` without mutating conversation state.
+- **Confidence semantics:** `field_confidence` and `overall_confidence` are **model-reported qualitative language-extraction indicators only**—they are not calibrated statistical probabilities, fraud probability, claim validity, or transaction identity confidence, and they can never independently trigger searches, state transitions, drafts, or cases.
 
 ### Deterministic Transaction Scoring & Batch Semantics (Milestone 3 / Audited 3.2)
 

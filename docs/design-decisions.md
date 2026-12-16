@@ -122,6 +122,21 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-16: Isolated Non-Mutating Interpretation Endpoint & `SecretStr` Key Handling (Milestone 4)
+
+- **Decision:** Expose `POST /api/v1/conversations/{session_reference}/interpret` operating on an existing persisted customer `message_id`, returning `ConversationInterpretation` without mutating `conversations.current_state`, creating messages, or triggering transaction search. Store `GEMINI_API_KEY` as `pydantic.SecretStr | None` (never required at startup) and inject `GeminiClientProtocol` via FastAPI dependency injection.
+- **Rationale:** Decouples natural-language interpretation from deterministic workflow orchestration, keeps backend startup functional without external API keys, prevents key exposure in logs/reprs, and allows deterministic offline Pytest verification with zero external API calls.
+
+---
+
+## DD-17: JSON Envelope Prompt Isolation & Qualitative Confidence Semantics (Milestone 4.1)
+
+- **Decision:** Replace raw `<untrusted_customer_message>` XML delimiters with a JSON-serialized envelope (`{"conversation_context": ..., "untrusted_customer_message": ...}`) after NFKC + zero-width character normalization and `\u003c`/`\u003e` escaping, expand credential-solicitation & `AIza...` secret checks in `sensitive_data.py`, and explicitly document `field_confidence` / `overall_confidence` as non-calibrated qualitative language-extraction indicators.
+- **Rationale:** Raw XML delimiters can be broken by a literal `</untrusted_customer_message>` inside untrusted customer text; JSON string escaping eliminates delimiter breakout while backend state ownership and Pydantic validation remain the hard enforcement boundary (since no prompt framing alone guarantees 100% immunity against adversarial LLM behavior).
+- **Alternative Considered for Confidence:** Replacing numeric `0.0–1.0` model self-reports with discrete qualitative bands (`HIGH`/`MEDIUM`/`LOW`) or omitting confidence entirely from automated decisions. Keeping bounded `[0.0, 1.0]` indicators strictly informational (never used to trigger searches, transitions, or cases, and paired with `CONFIDENCE_NOTE`) satisfies schema visibility without misusing uncalibrated scores for control flow.
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

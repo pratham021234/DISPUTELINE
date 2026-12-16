@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 # Precision patterns for obvious credential/payment-secret disclosures.
@@ -22,6 +23,7 @@ _CVV_PATTERN = re.compile(
 _PASSWORD_PATTERN = re.compile(
     r"(?i)\b(?:password|passcode)\b\s*(?:is|was|:|=)\s*\S{3,}"
 )
+_API_KEY_PATTERN = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
 
 _CATEGORY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("CARD_NUMBER", _CARD_NUMBER_PATTERN),
@@ -29,7 +31,19 @@ _CATEGORY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("PIN", _PIN_PATTERN),
     ("CVV", _CVV_PATTERN),
     ("PASSWORD", _PASSWORD_PATTERN),
+    ("API_KEY", _API_KEY_PATTERN),
 )
+
+_SOLICITATION_PATTERN = re.compile(
+    r"(?i)\b(?:share|enter|provide|send|give|type|confirm|verify|state|submit|reply\s+with|need|require|tell\s+(?:me|us)|what(?:\s+is|'s))\b"
+    r"[^.!?\n]{0,45}\b(?:otp|one[- ]time[- ]password|upi\s*pin|atm\s*pin|card\s*pin|mpin|tpin|pin|cvv2?|cvc2?|password|passcode|(?:full|complete|entire|16[- ]?digit)?\s*(?:credit|debit|payment)?\s*card\s+number)\b"
+)
+
+
+def normalize_for_security_scan(text: str) -> str:
+    """Normalize compatibility Unicode and strip invisible format characters to resist evasion."""
+    nfkc = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
 
 
 @dataclass(frozen=True)
@@ -45,16 +59,26 @@ class SensitiveDataMatch:
 
 def detect_sensitive_data(text: str) -> SensitiveDataMatch:
     """Return matched secret categories without storing or returning raw secret values."""
+    normalized = normalize_for_security_scan(text)
     matched: list[str] = []
     for category, pattern in _CATEGORY_RULES:
-        if pattern.search(text):
+        if pattern.search(normalized):
             matched.append(category)
     return SensitiveDataMatch(categories=tuple(matched))
 
 
 def redact_sensitive_text(text: str) -> str:
     """Replace identifiable secret patterns with [REDACTED] for safe audit summaries."""
-    redacted = text
+    redacted = normalize_for_security_scan(text)
     for _category, pattern in _CATEGORY_RULES:
         redacted = pattern.sub("[REDACTED]", redacted)
     return redacted
+
+
+def detect_credential_solicitation(text: str) -> bool:
+    """Return True if text attempts to ask a customer for OTP, PIN, CVV, password, or full card number."""
+    normalized = normalize_for_security_scan(text)
+    if "last 4" in normalized.lower() or "last four" in normalized.lower():
+        if not re.search(r"(?i)\b(?:otp|pin|cvv|cvc|password|passcode)\b", normalized):
+            return False
+    return bool(_SOLICITATION_PATTERN.search(normalized))

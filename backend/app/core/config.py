@@ -4,7 +4,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -37,6 +37,14 @@ class Settings(BaseSettings):
         alias="TRANSACTION_MAX_CANDIDATES",
         ge=1,
         le=20,
+    )
+    gemini_api_key: SecretStr | None = Field(default=None, alias="GEMINI_API_KEY")
+    gemini_model: str = Field(default="gemini-2.5-flash", alias="GEMINI_MODEL")
+    gemini_timeout_seconds: float = Field(
+        default=15.0,
+        alias="GEMINI_TIMEOUT_SECONDS",
+        gt=0,
+        le=120.0,
     )
 
     model_config = SettingsConfigDict(

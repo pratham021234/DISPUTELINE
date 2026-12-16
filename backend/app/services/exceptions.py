@@ -105,3 +105,72 @@ class CandidateSelectionError(DisputeLineError):
             message=message,
             status_code=status_code,
         )
+
+
+class MessageNotFoundError(DisputeLineError):
+    """Raised when a message ID does not belong to the owned conversation."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="MESSAGE_NOT_FOUND",
+            message="Conversation message was not found.",
+            status_code=404,
+        )
+
+
+class GeminiConfigurationError(DisputeLineError):
+    """Raised when Gemini interpretation is requested without a configured API key or model."""
+
+    def __init__(self, message: str = "AI interpretation service is not configured.") -> None:
+        super().__init__(
+            code="GEMINI_NOT_CONFIGURED",
+            message=message,
+            status_code=503,
+        )
+
+
+class GeminiTimeoutError(DisputeLineError):
+    """Raised when the Gemini API request exceeds the configured timeout."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="GEMINI_TIMEOUT",
+            message="AI interpretation service timed out. Please try again.",
+            status_code=504,
+        )
+
+
+class GeminiRateLimitError(DisputeLineError):
+    """Raised when the Gemini API rejects requests due to rate limiting or quota."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="GEMINI_RATE_LIMITED",
+            message="AI interpretation service is temporarily rate-limited. Please retry shortly.",
+            status_code=503,
+        )
+
+
+class GeminiServiceError(DisputeLineError):
+    """Raised when the Gemini API fails due to upstream or network errors."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="GEMINI_SERVICE_UNAVAILABLE",
+            message="AI interpretation service is currently unavailable.",
+            status_code=503,
+        )
+
+
+class ModelOutputValidationError(DisputeLineError):
+    """Raised when Gemini output is malformed or fails strict Pydantic/safety validation."""
+
+    def __init__(
+        self,
+        message: str = "AI interpretation service returned an invalid structured response.",
+    ) -> None:
+        super().__init__(
+            code="INVALID_MODEL_OUTPUT",
+            message=message,
+            status_code=502,
+        )
