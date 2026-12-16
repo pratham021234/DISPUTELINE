@@ -67,8 +67,8 @@ disputeline-ai/
 │   │   ├── core/
 │   │   │   ├── config.py           # Environment-driven settings (DB URL, app env, CORS)
 │   │   │   └── database.py         # SQLAlchemy engine, session lifecycle, init_db, health check
-│   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, transaction_candidates, dispute_drafts, dispute_cases)
-│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding)
+│   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, transaction_candidates, conversation_contexts, message_process_records, dispute_drafts, dispute_cases)
+│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding, orchestration)
 │   │   ├── seed/
 │   │   │   └── seed_demo_data.py   # Deterministic synthetic banking data seeder
 │   │   ├── services/
@@ -77,17 +77,18 @@ disputeline-ai/
 │   │   │   ├── event_service.py    # Sanitized observable AgentEvent persistence
 │   │   │   ├── conversation_state_machine.py # Backend-owned deterministic state machine
 │   │   │   ├── conversation_service.py       # Session creation, account scoping, ownership checks
-│   │   │   ├── message_service.py  # Message validation, normalization, persistence, history
+│   │   │   ├── message_service.py  # Message validation, normalization, persistence, internal assistant messages, history
 │   │   │   ├── transaction_search_service.py # Account-scoped deterministic search, scoring, candidate selection
 │   │   │   ├── gemini_client.py    # Backend-only Google Gemini SDK adapter with timeout & error normalization
-│   │   │   └── conversation_understanding_service.py # Untrusted-message interpretation & Pydantic validation
-│   │   │   # Planned in Milestones 5+: draft_service.py, case_service.py, evaluation.py
+│   │   │   ├── conversation_understanding_service.py # Untrusted-message interpretation & Pydantic validation
+│   │   │   └── conversation_orchestration_service.py # Multi-turn context merge, clarification, search orchestration & idempotency
+│   │   │   # Planned in Milestones 6+: draft_service.py, case_service.py, evaluation.py
 │   │   └── api/
 │   │       └── routes/
 │   │           ├── health.py       # GET /health, GET /health/db
-│   │           ├── conversations.py # /api/v1/conversations lifecycle, messages & /interpret
+│   │           ├── conversations.py # /api/v1/conversations lifecycle, messages, /interpret & /process
 │   │           └── transactions.py  # /api/v1/conversations/{session_reference}/transactions/search & /select
-│   │           # Planned in Milestones 5+: ops.py, dispute draft/case routes
+│   │           # Planned in Milestones 6+: ops.py, dispute draft/case routes
 │   ├── tests/                      # Pytest unit, state-machine, isolation, and API tests
 │   ├── requirements.txt
 │   ├── pytest.ini
@@ -176,7 +177,7 @@ stateDiagram-v2
 4. **Candidate validation (Milestone 3+):** Transitioning out of `TRANSACTION_SELECTION` will require a verified candidate ID returned for that conversation and account.
 5. **Sensitive data guard:** `sensitive_data.detect_sensitive_data` inspects inbound customer messages *before persistence* and rejects identifiable OTPs, UPI/ATM PINs, CVVs, passwords, and 13–19 digit payment-card numbers (`422 SENSITIVE_DATA_REJECTED`), recording only a sanitized `VALIDATION_FAILED` category event without persisting or echoing the raw value. `EventService.sanitize_summary` also redacts matching patterns from audit summaries. Because pattern-based detection cannot guarantee catching every obfuscated or context-dependent secret, it serves as a defense-in-depth guardrail alongside UI/prompt warnings.
 
-### Conversation, Understanding & Transaction API Endpoints (Milestones 2–4)
+### Conversation, Understanding, Orchestration & Transaction API Endpoints (Milestones 2–5)
 
 | Method | Path | Purpose | Status Codes |
 | --- | --- | --- | --- |
@@ -185,6 +186,7 @@ stateDiagram-v2
 | `POST` | `/api/v1/conversations/{session_reference}/messages` | Validate, normalize, and persist a `customer` message (no fabricated AI reply) | `201`, `404`, `409`, `422` |
 | `GET` | `/api/v1/conversations/{session_reference}/messages` | Retrieve paginated chronological messages (`limit` 1–200, `offset` >= 0) | `200`, `404`, `422` |
 | `POST` | `/api/v1/conversations/{session_reference}/interpret` | Interpret an existing customer message via Gemini without mutating state | `200`, `404`, `409`, `422`, `502`, `503`, `504` |
+| `POST` | `/api/v1/conversations/{session_reference}/process` | Idempotent multi-turn orchestration (understand, merge context, clarify or search) | `200`, `404`, `409`, `422`, `500`, `502`, `503`, `504` |
 | `POST` | `/api/v1/conversations/{session_reference}/transactions/search` | Account-scoped deterministic transaction search & candidate batch persistence | `200`, `404`, `409`, `422` |
 | `POST` | `/api/v1/conversations/{session_reference}/transactions/select` | Verify batch/candidate ownership and select transaction -> `EXPLANATION_COLLECTION` | `200`, `403`, `404`, `409`, `422` |
 
@@ -192,8 +194,20 @@ stateDiagram-v2
 
 - Domain errors inherit from `DisputeLineError` and serialize as:
   `{"error": {"code": "<ERROR_CODE>", "message": "<human-readable message>", "details": {...}}}`
-- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`.
+- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`, `ORCHESTRATION_STARTED`, `ORCHESTRATION_LEASE_RECOVERED`, `ORCHESTRATION_LEASE_EXPIRED`, `ORCHESTRATION_COMPLETED`, `ORCHESTRATION_FAILED`, `CONTEXT_UPDATED`, `CLARIFICATION_REQUESTED`, `TRANSACTION_SEARCH_TRIGGERED`, `TRANSACTION_CANDIDATES_PRESENTED`, `NO_TRANSACTIONS_FOUND`.
 - Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
+
+### Multi-Turn Context Merging, Clarification & Idempotency (Milestone 5 / Audited 5.1)
+
+- **Persisted context (`conversation_contexts`):** Stores `issue_category`, `merchant`, `amount` (`Decimal`), `currency`, `transaction_date`, `payment_method`, `description`, `fields_requiring_clarification`, `field_provenance` (`EXTRACTED`, `CORRECTED`, `CLEARED_BY_CUSTOMER`, `CONFLICT`, `RESOLVED`), `last_search_signature`, `last_clarification_key`, `latest_customer_message_id`, and `context_version` in SQLite.
+- **Deterministic merge rules:**
+  1. Newly extracted explicit values fill missing fields (`EXTRACTED`).
+  2. `null` extracted fields never overwrite previously known values *unless* the customer explicitly invalidated that specific field (`"No, that amount is incorrect"` -> `CLEARED_BY_CUSTOMER` with `previous_value`), in which case only that field is cleared and re-requested without discarding other context fields.
+  3. Consistent re-mentions preserve existing provenance; explicit correction/contrast cues (`actually`, `sorry`, `I meant`, `correction`, `instead`, `not my card`, `no, it was`, `wrong ...`, `change ... to`) update the field (`CORRECTED` with `previous_value`).
+  4. Differing values without an explicit correction cue clear the active field and mark `CONFLICT` with `candidate_values`, prompting disambiguation instead of silently guessing.
+  5. `issue_category` is merged separately from transaction attributes and preserved across turns when follow-ups return `UNKNOWN`.
+- **Search triggering, candidate invalidation & loop prevention:** Search runs only when `assess_search_signal_sufficiency` passes, no `CONFLICT` exists, and no field was explicitly invalidated without a replacement value in that turn. `last_search_signature` prevents repeating an identical 0-match search without new/changed criteria; consecutive identical assistant clarification strings are suppressed cleanly. From `TRANSACTION_SELECTION`, conflicting/invalidated criteria supersede `CANDIDATE` rows (`NOT_SELECTED`) and return cleanly to `ISSUE_COLLECTION`; once a candidate reaches `SELECTED`, downstream `EXPLANATION_COLLECTION` turns never alter or invalidate the selection.
+- **Idempotency, bounded lease recovery & fencing (`message_process_records`):** Enforces `UNIQUE(message_id)` with `status` (`PROCESSING` -> `COMPLETED` / `FAILED`), `lease_token`, `processing_started_at`, `lease_expires_at` (`ORCHESTRATION_LEASE_SECONDS`, default `30.0s`), and `attempt_count`. The `PROCESSING` lease commits *before* the external Gemini call. Active leases reject concurrent workers with `409 MESSAGE_PROCESSING_IN_PROGRESS`; expired abandoned leases (or legacy pre-5.1 rows lacking `lease_expires_at`) recover safely via atomic SQL compare-and-set (`WHERE id = :id AND status = 'PROCESSING' AND lease_token = :old_token AND lease_expires_at <= :now`), stamping a new `lease_token` and logging `ORCHESTRATION_LEASE_RECOVERED`. Both finalization and failure-marking enforce `WHERE id = :id AND status = 'PROCESSING' AND lease_token = :claimed_token AND lease_expires_at > :now`: an expired worker is never permitted to commit finalization or failure updates even if no other worker has reclaimed the record yet—it receives `rowcount == 0`, rolls back all uncommitted writes (zero duplicate candidates/messages), logs `ORCHESTRATION_LEASE_EXPIRED`, and raises `409 ORCHESTRATION_LEASE_EXPIRED`. Fencing prevents stale database commits, though it cannot cancel an already-in-flight external Gemini API request once dispatched. `init_db` runs an idempotent `PRAGMA table_info` + `ALTER TABLE` + `CREATE INDEX IF NOT EXISTS` migration so existing SQLite databases upgrade cleanly with `ix_message_process_records_lease_expires_at` and zero data loss.
 
 ### Gemini Language Understanding Boundary (Milestone 4 / Audited 4.1)
 

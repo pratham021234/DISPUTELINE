@@ -174,3 +174,25 @@ class ModelOutputValidationError(DisputeLineError):
             message=message,
             status_code=502,
         )
+
+
+class MessageProcessingConflictError(DisputeLineError):
+    """Raised when another request is actively processing the same message."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="MESSAGE_PROCESSING_IN_PROGRESS",
+            message="This message is currently being processed. Please retry shortly.",
+            status_code=409,
+        )
+
+
+class ProcessLeaseExpiredError(DisputeLineError):
+    """Raised when a worker loses or exceeds its processing lease before completing persistence."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="ORCHESTRATION_LEASE_EXPIRED",
+            message="Message processing lease expired before persistence could complete.",
+            status_code=409,
+        )

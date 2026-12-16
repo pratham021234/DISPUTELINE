@@ -195,7 +195,25 @@ $interpretBody = @{ message_id = $msg.id } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/interpret" -ContentType "application/json" -Body $interpretBody | ConvertTo-Json -Depth 5
 ```
 
-### 8. Run Backend Tests
+### 8. Multi-Turn Conversation Orchestration API Example (Milestone 5)
+
+> Note: `POST /api/v1/conversations/{session_reference}/process` orchestrates Gemini interpretation, persistent context merging, clarification questions, and deterministic transaction search under backend control. No dispute drafting or case submission is implemented yet.
+
+```powershell
+# 1. Persist customer message (Turn 1: incomplete details)
+$msg1 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/messages" -ContentType "application/json" -Body '{"role":"customer","content":"My payment failed but money was deducted."}'
+
+# 2. Orchestrate Turn 1 -> returns CLARIFICATION_REQUIRED and persists assistant question
+$proc1 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/process" -ContentType "application/json" -Body (@{ message_id = $msg1.id } | ConvertTo-Json)
+$proc1 | ConvertTo-Json -Depth 5
+
+# 3. Persist Turn 2 with missing details -> merges context and triggers deterministic search
+$msg2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/messages" -ContentType "application/json" -Body '{"role":"customer","content":"It was 640 at UrbanBite Kitchen via UPI."}'
+$proc2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/process" -ContentType "application/json" -Body (@{ message_id = $msg2.id } | ConvertTo-Json)
+$proc2 | ConvertTo-Json -Depth 5
+```
+
+### 9. Run Backend Tests
 
 Tests run against isolated SQLite databases and do not modify `backend/data/disputeline.db`:
 

@@ -137,6 +137,20 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-18: Out-of-Transaction Gemini Calls, Bounded Leases & Fencing (`message_process_records`) (Milestone 5 / Audited 5.1)
+
+- **Decision:** Split `ConversationOrchestrationService.process_customer_message` into three phases: (1) short atomic lease claim on `message_process_records` (`UNIQUE(message_id)`, status `PROCESSING`, cryptographic `lease_token`, `processing_started_at`, `lease_expires_at`, `attempt_count`), (2) Gemini interpretation outside any open DB write transaction, and (3) strict expiry + token-fenced CAS finalization (`WHERE id = :id AND status = 'PROCESSING' AND lease_token = :claimed_token AND lease_expires_at > :now`) committing context merge (`conversation_contexts`), deterministic search (`TransactionSearchService(..., commit=False)`), internal assistant message (`MessageService.add_assistant_message`), and `MessageProcessRecord(status='COMPLETED', response_payload=...)`.
+- **Rationale & Recovery Policy:** Prevents SQLite write locks during external Gemini latency and prevents abandoned `PROCESSING` locks after worker crashes/timeouts from deadlocking a message forever. Expired leases are reclaimed atomically via compare-and-set on the previous `lease_token`, and requiring both matching `lease_token` and `lease_expires_at > now` on finalization and failure-marking guarantees an expired worker cannot commit after its ownership has elapsed (even before another worker reclaims the record) or overwrite a newer attempt (`409 ORCHESTRATION_LEASE_EXPIRED`). Note that fencing prevents stale database commits, whereas an already-running external Gemini HTTP request continues until its SDK timeout completes. Single-node SQLite single-writer locks serialize concurrent CAS updates cleanly without distributed lock infrastructure; limitations include host UTC clock assumptions on `lease_expires_at` and conservative `ORCHESTRATION_LEASE_SECONDS = 30.0` headroom above `GEMINI_TIMEOUT_SECONDS = 15.0`.
+
+---
+
+## DD-19: Explicit Correction Cues, Field Invalidation & Conflict Clarification (Milestone 5 / Audited 5.1)
+
+- **Decision:** Non-null extracted values fill missing context fields, `null` never overwrites existing values except for explicit field-rejection cues (`"No, that amount is incorrect"` -> `CLEARED_BY_CUSTOMER` requesting replacement), explicit correction/contrast phrasing (`actually`, `I meant`, `sorry`, `correction`, `not my card`, `no, it was`, etc.) updates the field with `CORRECTED` provenance, and unclarified conflicting values clear the active value and flag `CONFLICT` with `candidate_values` for customer disambiguation.
+- **Rationale & Limitations:** Prevents silent loss of multi-turn context and avoids silently guessing on ambiguous alternatives while letting customers retract or contrast incorrect values cleanly. Pattern-based cue detection is inherently heuristic: if a customer uses subtle idiomatic corrections outside known cue patterns, the system conservatively falls back to `CONFLICT` disambiguation rather than silently overwriting known context.
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

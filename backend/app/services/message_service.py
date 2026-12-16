@@ -21,7 +21,10 @@ from app.services.exceptions import (
     DisputeLineError,
     MessageValidationError,
 )
-from app.services.sensitive_data import detect_sensitive_data
+from app.services.sensitive_data import (
+    detect_credential_solicitation,
+    detect_sensitive_data,
+)
 
 MAX_MESSAGE_LENGTH = 2000
 ALLOWED_PUBLIC_ROLES: frozenset[str] = frozenset({"customer"})
@@ -200,6 +203,42 @@ class MessageService:
                 message="Unable to persist message due to a storage error.",
                 status_code=500,
             ) from exc
+
+    @staticmethod
+    def add_assistant_message(
+        db: Session,
+        conversation: Conversation,
+        *,
+        content: str,
+        commit: bool = False,
+    ) -> Message:
+        """Trusted internal method to persist a backend-approved assistant message."""
+        normalized = content.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not normalized:
+            raise DisputeLineError(
+                code="ASSISTANT_MESSAGE_INVALID",
+                message="Assistant message cannot be empty.",
+                status_code=500,
+            )
+        if detect_sensitive_data(normalized).found or detect_credential_solicitation(normalized):
+            raise DisputeLineError(
+                code="ASSISTANT_MESSAGE_UNSAFE",
+                message="Blocked unsafe assistant message content.",
+                status_code=500,
+            )
+
+        message = Message(
+            conversation_id=conversation.id,
+            role="assistant",
+            content=normalized,
+        )
+        db.add(message)
+        conversation.updated_at = utc_now()
+        db.flush()
+        if commit:
+            db.commit()
+            db.refresh(message)
+        return message
 
     @staticmethod
     def list_messages(

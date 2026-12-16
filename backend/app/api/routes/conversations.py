@@ -12,7 +12,9 @@ from app.schemas.conversation import (
     MessageListResponse,
     MessageResponse,
 )
+from app.schemas.orchestration import ProcessMessageRequest, ProcessMessageResponse
 from app.schemas.understanding import InterpretMessageRequest, InterpretMessageResponse
+from app.services.conversation_orchestration_service import ConversationOrchestrationService
 from app.services.conversation_service import ConversationService
 from app.services.conversation_understanding_service import (
     CONFIDENCE_NOTE,
@@ -131,4 +133,25 @@ def interpret_message(
         model=model_name,
         confidence_note=CONFIDENCE_NOTE,
         interpretation=interpretation,
+    )
+
+
+@router.post(
+    "/{session_reference}/process",
+    response_model=ProcessMessageResponse,
+)
+def process_message(
+    payload: ProcessMessageRequest,
+    conversation: Conversation = Depends(get_owned_conversation_dep),
+    db: Session = Depends(get_db),
+    app_settings: Settings = Depends(get_settings),
+    gemini_client: GeminiClientProtocol = Depends(get_gemini_client),
+) -> ProcessMessageResponse:
+    """Orchestrate multi-turn understanding, context merge, clarification, or transaction search."""
+    return ConversationOrchestrationService.process_customer_message(
+        db,
+        conversation,
+        message_id=payload.message_id,
+        gemini_client=gemini_client,
+        app_settings=app_settings,
     )

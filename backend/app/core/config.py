@@ -46,6 +46,12 @@ class Settings(BaseSettings):
         gt=0,
         le=120.0,
     )
+    orchestration_lease_seconds: float = Field(
+        default=30.0,
+        alias="ORCHESTRATION_LEASE_SECONDS",
+        gt=0,
+        le=300.0,
+    )
 
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_DIR / ".env"),

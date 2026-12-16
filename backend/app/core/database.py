@@ -68,6 +68,7 @@ def create_db_engine(database_url: str | None = None) -> Engine:
         def _set_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
             cursor.close()
 
     return db_engine
@@ -87,6 +88,42 @@ engine = create_db_engine()
 SessionLocal = create_session_factory(engine)
 
 
+def _ensure_additive_sqlite_columns(target_engine: Engine) -> None:
+    """Safely add additive lease-tracking columns to pre-existing SQLite DBs without data loss."""
+    if target_engine.dialect.name != "sqlite":
+        return
+
+    with target_engine.begin() as conn:
+        cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(message_process_records)")).fetchall()
+        }
+        if not cols:
+            return
+        if "lease_token" not in cols:
+            conn.execute(text("ALTER TABLE message_process_records ADD COLUMN lease_token VARCHAR(64)"))
+        if "processing_started_at" not in cols:
+            conn.execute(
+                text("ALTER TABLE message_process_records ADD COLUMN processing_started_at DATETIME")
+            )
+        if "lease_expires_at" not in cols:
+            conn.execute(
+                text("ALTER TABLE message_process_records ADD COLUMN lease_expires_at DATETIME")
+            )
+        if "attempt_count" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE message_process_records ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 1"
+                )
+            )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_message_process_records_lease_expires_at "
+                "ON message_process_records (lease_expires_at)"
+            )
+        )
+
+
 def init_db(target_engine: Engine | None = None) -> None:
     """Create missing database tables non-destructively."""
     import app.models  # noqa: F401 - ensures all ORM models are registered on Base.metadata
@@ -94,6 +131,7 @@ def init_db(target_engine: Engine | None = None) -> None:
     active_engine = target_engine or engine
     ensure_sqlite_directory(str(active_engine.url))
     Base.metadata.create_all(bind=active_engine)
+    _ensure_additive_sqlite_columns(active_engine)
 
 
 def check_database_connection(target_engine: Engine | None = None) -> tuple[bool, str | None]:

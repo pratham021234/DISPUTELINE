@@ -432,6 +432,7 @@ class TransactionSearchService:
         criteria: TransactionSearchRequest,
         *,
         app_settings: Settings | None = None,
+        commit: bool = True,
     ) -> tuple[str, list[TransactionCandidate]]:
         """Search the conversation's authorized account, persist candidates, and advance state."""
         started = time.perf_counter()
@@ -602,15 +603,18 @@ class TransactionSearchService:
                     duration_ms=duration_ms,
                 )
 
-            db.commit()
-            for candidate in persisted_candidates:
-                db.refresh(candidate)
+            if commit:
+                db.commit()
+                for candidate in persisted_candidates:
+                    db.refresh(candidate)
             return search_reference, persisted_candidates
         except DisputeLineError:
-            db.rollback()
+            if commit:
+                db.rollback()
             raise
         except SQLAlchemyError as exc:
-            db.rollback()
+            if commit:
+                db.rollback()
             raise DisputeLineError(
                 code="TRANSACTION_SEARCH_FAILED",
                 message="Unable to complete transaction search due to a storage error.",

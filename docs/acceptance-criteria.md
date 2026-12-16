@@ -10,7 +10,7 @@ A milestone or final release is only complete when every relevant criterion belo
 - [ ] Customer can submit messages via push-to-talk voice (`SpeechRecognition`) or text input.
 - [ ] Spoken agent responses (`SpeechSynthesis`) can be played, paused/stopped, or muted without breaking the flow.
 - [ ] Unsupported browsers or microphone permission/capture errors display clear user-facing diagnostics and seamlessly fall back to text input.
-- [ ] System asks clarifying questions when merchant, amount, timeframe, or issue details are missing or ambiguous.
+- [x] System asks clarifying questions when merchant, amount, timeframe, or issue details are missing or ambiguous.
 - [x] Backend searches synthetic transactions strictly for the conversation's authorized account, supporting approximate amount and date matching.
 - [x] When multiple candidate transactions match, all real candidates (within configured limit) are presented and the customer must explicitly select one.
 - [ ] After selection, the system collects the customer's explanation and prepares a structured dispute draft.
