@@ -809,6 +809,7 @@ def test_ops_routes_are_strictly_read_only_and_openapi_documented(tmp_path: Path
             "/api/v1/ops/conversations",
             "/api/v1/ops/conversations/1",
             "/api/v1/ops/conversations/1/events",
+            "/api/v1/ops/events",
             "/api/v1/ops/processing",
         )
         for target in ops_targets:
@@ -825,7 +826,7 @@ def test_ops_routes_are_strictly_read_only_and_openapi_documented(tmp_path: Path
             for path, methods in spec.get("paths", {}).items()
             if path.startswith("/api/v1/ops")
         }
-        assert len(ops_spec_paths) == 7
+        assert len(ops_spec_paths) == 8
         for path, methods in ops_spec_paths.items():
             assert list(methods.keys()) == ["get"], f"{path} exposed non-GET methods: {methods}"
             assert {"HTTPBearer": []} in methods["get"].get("security", [])
@@ -932,7 +933,6 @@ def test_ops_adversarial_recursive_privacy_redaction_and_unicode_evasion(
             proc.error_code = adv_secrets["ops_key"]
             db.commit()
 
-        # Check all relevant ops endpoints return zero unredacted sensitive payloads.
         responses = [
             client.get("/api/v1/ops/cases", headers=_ops_headers()),
             client.get(f"/api/v1/ops/cases/{case_ref}", headers=_ops_headers()),
@@ -941,13 +941,22 @@ def test_ops_adversarial_recursive_privacy_redaction_and_unicode_evasion(
             client.get(f"/api/v1/ops/conversations/{conv_id}/events", headers=_ops_headers()),
             client.get("/api/v1/ops/processing", headers=_ops_headers()),
         ]
+        # Check raw HTTP responses do not expose unredacted secrets, URIs, keys, or tracebacks.
+        # Full obfuscated credential strings are checked across every response body; short numeric
+        # tokens (e.g. '9876', '4321', '4111', '5500', '482910', '842') are asserted directly on
+        # the serialized target fields below so ISO-8601 microsecond timestamps (e.g. '.909876Z')
+        # or random hex references cannot cause nondeterministic substring collisions.
         sensitive_needles = [
-            "4111",
-            "5500",
-            "482910",
+            "4111-1111",
+            adv_secrets["card_endash"],
+            "4111.2222",
+            adv_secrets["card_fullwidth"],
+            "5500-0000",
+            adv_secrets["card_zw"],
+            adv_secrets["otp_dotted"],
             "9 1 8 2 7 3",
-            "4321",
-            "9876",
+            adv_secrets["pin_dotted"],
+            adv_secrets["mpin"],
             "C.V.V. no.: 842",
             "Hunter2Secret",
             "private_secret.db",
@@ -964,12 +973,65 @@ def test_ops_adversarial_recursive_privacy_redaction_and_unicode_evasion(
             for needle in sensitive_needles:
                 assert needle not in body_text, f"Leaked '{needle}' in {r.request.url}: {body_text}"
 
-        # Assert exact targeted field redaction directly without microsecond substring collisions.
+        # Assert exact targeted field-level redaction across every injected model/field.
+        case_det_json = responses[1].json()
+        assert "4321" not in case_det_json["explanation"]
+        assert "[REDACTED]" in case_det_json["explanation"]
+        assert "pgSecret99" not in (case_det_json["structured_summary"] or "")
+        assert "[REDACTED_DB_URL]" in (case_det_json["structured_summary"] or "")
+        assert "secret.py" not in (case_det_json["requested_resolution"] or "")
+
         conv_det_json = responses[3].json()
-        assert "842" not in (conv_det_json["extracted_context"]["description"] or "")
-        assert "842" not in (
-            conv_det_json["draft_history"][0]["transaction_snapshot"]["description"] or ""
+        customer_adv_msg = next(
+            m["content"] for m in conv_det_json["messages"] if "Adversarial customer note" in m["content"]
         )
+        assert "4111" not in customer_adv_msg
+        assert "482910" not in customer_adv_msg
+        assert "[REDACTED]" in customer_adv_msg
+
+        assistant_adv_msg = next(
+            m["content"] for m in conv_det_json["messages"] if "Assistant debug leak" in m["content"]
+        )
+        assert "4321" not in assistant_adv_msg
+        assert "[REDACTED]" in assistant_adv_msg
+        assert "[REDACTED_DB_URL]" in assistant_adv_msg
+
+        ctx_json = conv_det_json["extracted_context"]
+        assert "4111" not in (ctx_json["description"] or "")
+        assert "4444" not in (ctx_json["description"] or "")
+        assert "842" not in (ctx_json["description"] or "")
+        assert "[REDACTED]" in (ctx_json["description"] or "")
+        assert "Hunter2Secret" not in repr(ctx_json["field_provenance"])
+        assert TEST_OPS_KEY not in repr(ctx_json["field_provenance"])
+        assert "pgSecret99" not in repr(ctx_json["field_provenance"])
+        assert ctx_json["fields_requiring_clarification"] == ["check [REDACTED]"]
+        assert "9876" not in repr(ctx_json["fields_requiring_clarification"])
+
+        cand_reasons_text = repr(conv_det_json["transaction_candidates"][0]["match_reasons"])
+        assert "5500" not in cand_reasons_text
+        assert "9 1 8 2 7 3" not in cand_reasons_text
+        assert "[REDACTED]" in cand_reasons_text
+
+        draft_json = conv_det_json["draft_history"][0]
+        assert TEST_GEMINI_KEY not in (draft_json["structured_summary"] or "")
+        assert "secret.py" not in (draft_json["structured_summary"] or "")
+        assert "4111" not in repr(draft_json["field_provenance"])
+        assert "842" not in (draft_json["transaction_snapshot"]["description"] or "")
+
+        ev_list_json = responses[4].json()
+        assert ev_list_json["items"]
+        first_ev_detail = conv_det_json["events"][0]
+        first_ev_list = ev_list_json["items"][0]
+        for ev_item in (first_ev_detail, first_ev_list):
+            assert "482910" not in (ev_item["output_summary"] or "")
+            assert "private_secret.db" not in (ev_item["output_summary"] or "")
+            assert "[REDACTED_DB_URL]" in (ev_item["output_summary"] or "")
+            assert "[REDACTED]" in (ev_item["output_summary"] or "")
+
+        proc_list_json = responses[5].json()
+        assert any(item["error_code"] == "[REDACTED]" for item in proc_list_json["items"])
+        assert all(TEST_OPS_KEY not in (item["error_code"] or "") for item in proc_list_json["items"])
+        assert conv_det_json["processing_records"][0]["error_code"] == "[REDACTED]"
 
         # Ordinary non-sensitive banking text and reference IDs remain preserved cleanly.
         conv_detail_text = responses[3].text
@@ -1078,9 +1140,272 @@ def test_ops_detail_bounded_pagination_and_strict_read_only_db_snapshot(
             "/api/v1/ops/conversations",
             f"/api/v1/ops/conversations/{conv_id}",
             f"/api/v1/ops/conversations/{conv_id}/events",
+            "/api/v1/ops/events",
             "/api/v1/ops/processing",
         ):
             res = client.get(url, headers=_ops_headers())
             assert res.status_code == 200
         after_snapshot = _snapshot_all_tables()
         assert before_snapshot == after_snapshot
+
+
+def test_ops_global_events_auth_filters_pagination_ordering_and_redaction(
+    tmp_path: Path,
+) -> None:
+    """Verify GET /api/v1/ops/events auth, filters, pagination, ordering, N+1 guard, and privacy."""
+    # 1. Fail closed with 503 when OPS_API_KEY is missing.
+    with _build_env(tmp_path / "unconfigured", ops_api_key=None, seed=False) as (_app, client, _eng, _sf):
+        res_unconf = client.get("/api/v1/ops/events", headers=_ops_headers())
+        assert res_unconf.status_code == 503
+        assert res_unconf.json()["error"]["code"] == "OPS_NOT_CONFIGURED"
+
+    # 2. Missing / invalid Bearer returns uniform 401; empty event table returns empty list.
+    with _build_env(tmp_path / "configured", seed=True) as (app, client, engine, session_factory):
+        for bad_hdr in (None, {}, {"Authorization": "Bearer wrong-ops-key"}, {"Authorization": "Basic abc"}):
+            res_auth = client.get("/api/v1/ops/events", headers=bad_hdr)
+            assert res_auth.status_code == 401
+            assert res_auth.json()["error"]["code"] == "OPS_UNAUTHORIZED"
+
+        empty_res = client.get("/api/v1/ops/events", headers=_ops_headers())
+        assert empty_res.status_code == 200
+        assert empty_res.json() == {
+            "items": [],
+            "total": 0,
+            "limit": 100,
+            "offset": 0,
+            "has_more": False,
+        }
+
+        # Seed two conversations with multiple events sharing identical timestamps plus adversarial secrets.
+        c1_resp = client.post("/api/v1/conversations")
+        c2_resp = client.post("/api/v1/conversations")
+        assert c1_resp.status_code == 201 and c2_resp.status_code == 201
+        c1_id = c1_resp.json()["id"]
+        c2_id = c2_resp.json()["id"]
+        c1_sess = c1_resp.json()["session_reference"]
+        c2_sess = c2_resp.json()["session_reference"]
+
+        shared_ts = utc_now()
+        older_ts = shared_ts - timedelta(days=3)
+        newer_ts = shared_ts - timedelta(hours=2)
+
+        with session_factory() as db:
+            db.add_all(
+                [
+                    AgentEvent(
+                        conversation_id=c1_id,
+                        event_type=EventType.UNDERSTANDING_FAILED.value,
+                        event_status=EventStatus.FAILED.value,
+                        input_summary="O.T.P. code is: 482910 | 4111\u20131111\u20131111\u20131111",
+                        output_summary=json.dumps(
+                            {
+                                "nested": [
+                                    {"pin": "U.P.I. P.I.N. = 4321", "mpin": "m-pin: 9876"},
+                                    {"cvv": "C.V.V. no.: 842", "pwd": 'pass-word -> "Hunter2Secret!"'},
+                                    {
+                                        "card": "\uff14\uff11\uff11\uff11.\uff12\uff12\uff12\uff12.\uff13\uff13\uff13\uff13.\uff14\uff14\uff14\uff14",
+                                        "zw": "5500\u200b-\u200b0000-0000-0004",
+                                        "bearer": "Bearer live_bearer_secret_token_998877",
+                                        "db": "postgresql+psycopg://ops:pgSecret99@db.local:5432/ops",
+                                        "key": TEST_OPS_KEY,
+                                        "gem": TEST_GEMINI_KEY,
+                                    },
+                                ]
+                            }
+                        ),
+                        error_code=f"ERR_{TEST_OPS_KEY}_Bearer live_bearer_secret_token_998877",
+                        duration_ms=250,
+                        created_at=shared_ts,
+                    ),
+                    AgentEvent(
+                        conversation_id=c2_id,
+                        event_type=EventType.STATE_TRANSITION.value,
+                        event_status=EventStatus.SUCCESS.value,
+                        input_summary="from=GREETING, to=ISSUE_COLLECTION",
+                        output_summary="Customer message started collection",
+                        error_code=None,
+                        duration_ms=12,
+                        created_at=shared_ts,
+                    ),
+                    AgentEvent(
+                        conversation_id=c1_id,
+                        event_type=EventType.MESSAGE_RECEIVED.value,
+                        event_status=EventStatus.SUCCESS.value,
+                        input_summary="Historical message summary",
+                        output_summary="Persisted customer message",
+                        error_code=None,
+                        duration_ms=5,
+                        created_at=older_ts,
+                    ),
+                    AgentEvent(
+                        conversation_id=c2_id,
+                        event_type=EventType.VALIDATION_FAILED.value,
+                        event_status=EventStatus.FAILED.value,
+                        input_summary='Traceback (most recent call last):\n  File "secret.py", line 10',
+                        output_summary="sqlite:///./backend/data/private_secret.db",
+                        error_code="VALIDATION_ERROR",
+                        duration_ms=8,
+                        created_at=newer_ts,
+                    ),
+                ]
+            )
+            db.commit()
+
+        # Verify zero N+1 queries and deterministic ordering (created_at DESC, id DESC for identical timestamps).
+        sql_count = 0
+
+        def _count_sql(
+            _conn: Any, _cur: Any, _stmt: str, _params: Any, _ctx: Any, _many: bool
+        ) -> None:
+            nonlocal sql_count
+            sql_count += 1
+
+        event.listen(engine, "before_cursor_execute", _count_sql)
+        try:
+            all_res = client.get("/api/v1/ops/events", headers=_ops_headers())
+        finally:
+            event.remove(engine, "before_cursor_execute", _count_sql)
+
+        assert all_res.status_code == 200
+        assert sql_count <= 3
+        all_data = all_res.json()
+        assert all_data["total"] == 6  # 2 CONVERSATION_CREATED + 4 seeded events
+        assert all_data["limit"] == 100
+        assert all_data["offset"] == 0
+        assert all_data["has_more"] is False
+
+        # Validate schema hygiene: no internal hashes, lease tokens, account_id, or payloads.
+        allowed_item_keys = {
+            "event_id",
+            "conversation_id",
+            "session_reference",
+            "event_type",
+            "event_status",
+            "input_summary",
+            "output_summary",
+            "error_code",
+            "duration_ms",
+            "created_at",
+        }
+        for item in all_data["items"]:
+            assert set(item.keys()) == allowed_item_keys
+            assert item["session_reference"] in {c1_sess, c2_sess}
+
+        # Verify identical-timestamp tie-breaking (id DESC) puts second shared_ts row ahead of first.
+        shared_items = [
+            it
+            for it in all_data["items"]
+            if it["event_type"] in {"STATE_TRANSITION", "UNDERSTANDING_FAILED"}
+        ]
+        assert len(shared_items) == 2
+        assert shared_items[0]["event_type"] == "STATE_TRANSITION"
+        assert shared_items[1]["event_type"] == "UNDERSTANDING_FAILED"
+        assert shared_items[0]["event_id"] > shared_items[1]["event_id"]
+
+        # Verify redaction across event summaries, nested JSON metadata, Unicode/zero-width evasion, and error_code.
+        raw_body = all_res.text
+        for secret_needle in (
+            "Hunter2Secret",
+            "private_secret.db",
+            "pgSecret99",
+            "live_bearer_secret_token_998877",
+            "most recent call last",
+            "secret.py",
+            TEST_OPS_KEY,
+            TEST_GEMINI_KEY,
+            "content_hash",
+            "reference_hash",
+            "lease_token",
+        ):
+            assert secret_needle not in raw_body
+
+        adv_item = shared_items[1]
+        assert "482910" not in (adv_item["input_summary"] or "")
+        assert "4111" not in (adv_item["input_summary"] or "")
+        assert "[REDACTED]" in (adv_item["input_summary"] or "")
+        for short_digit in ("4321", "9876", "842", "4111", "4444", "5500"):
+            assert short_digit not in (adv_item["output_summary"] or "")
+        assert "[REDACTED]" in (adv_item["output_summary"] or "")
+        assert "[REDACTED_DB_URL]" in (adv_item["output_summary"] or "")
+        assert TEST_OPS_KEY not in (adv_item["error_code"] or "")
+        assert "live_bearer_secret_token_998877" not in (adv_item["error_code"] or "")
+
+        # Verify filters: event_type, event_status, conversation_id, created_from/created_to.
+        f_type = client.get(
+            "/api/v1/ops/events",
+            params={"event_type": "understanding_failed"},
+            headers=_ops_headers(),
+        )
+        assert f_type.status_code == 200
+        assert f_type.json()["total"] == 1
+        assert f_type.json()["items"][0]["conversation_id"] == c1_id
+
+        f_status = client.get(
+            "/api/v1/ops/events",
+            params={"event_status": "failed"},
+            headers=_ops_headers(),
+        )
+        assert f_status.status_code == 200
+        assert f_status.json()["total"] == 2
+        assert all(it["event_status"] == "FAILED" for it in f_status.json()["items"])
+
+        f_conv = client.get(
+            "/api/v1/ops/events",
+            params={"conversation_id": c2_id},
+            headers=_ops_headers(),
+        )
+        assert f_conv.status_code == 200
+        assert f_conv.json()["total"] == 3
+        assert all(it["conversation_id"] == c2_id for it in f_conv.json()["items"])
+
+        window_start = (shared_ts - timedelta(hours=3)).isoformat()
+        window_end = (shared_ts + timedelta(minutes=5)).isoformat()
+        f_date = client.get(
+            "/api/v1/ops/events",
+            params={"created_from": window_start, "created_to": window_end},
+            headers=_ops_headers(),
+        )
+        assert f_date.status_code == 200
+        assert f_date.json()["total"] == 5  # Excludes older_ts (-3 days)
+
+        # Pagination & has_more check.
+        p1 = client.get(
+            "/api/v1/ops/events",
+            params={"limit": 2, "offset": 0},
+            headers=_ops_headers(),
+        )
+        p2 = client.get(
+            "/api/v1/ops/events",
+            params={"limit": 2, "offset": 4},
+            headers=_ops_headers(),
+        )
+        assert p1.status_code == 200 and p2.status_code == 200
+        assert len(p1.json()["items"]) == 2
+        assert p1.json()["has_more"] is True
+        assert len(p2.json()["items"]) == 2
+        assert p2.json()["has_more"] is False
+
+        # Validation error rejection (422).
+        for bad_params in (
+            {"limit": 0},
+            {"limit": 201},
+            {"offset": -1},
+            {"conversation_id": 0},
+            {"event_type": "NOT_A_REAL_EVENT"},
+            {"event_status": "PENDING"},
+            {"created_from": "2026-12-18", "created_to": "2026-12-17"},
+            {"created_from": "not-a-date"},
+        ):
+            bad_res = client.get("/api/v1/ops/events", params=bad_params, headers=_ops_headers())
+            assert bad_res.status_code == 422, f"Expected 422 for {bad_params}, got {bad_res.status_code}"
+
+        # Existing conversation-scoped event detail & processing endpoints remain intact.
+        conv_ev = client.get(
+            f"/api/v1/ops/conversations/{c1_id}/events",
+            headers=_ops_headers(),
+        )
+        assert conv_ev.status_code == 200
+        assert conv_ev.json()["conversation_id"] == c1_id
+        proc_res = client.get("/api/v1/ops/processing", headers=_ops_headers())
+        assert proc_res.status_code == 200
+        assert proc_res.json()["total"] == 0

@@ -315,6 +315,18 @@ class OpsEventListResponse(BaseModel):
     has_more: bool
 
 
+class OpsGlobalEventListResponse(BaseModel):
+    """Paginated global read-only list of agent events across conversations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[OpsEventItem]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
 class OpsProcessingListResponse(BaseModel):
     """Paginated list of message orchestration processing records and failure summaries."""
 

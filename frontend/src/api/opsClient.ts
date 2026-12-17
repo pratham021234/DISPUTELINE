@@ -10,6 +10,8 @@ import type {
   OpsDashboardResponse,
   OpsEventListParams,
   OpsEventListResponse,
+  OpsGlobalEventListParams,
+  OpsGlobalEventListResponse,
   OpsProcessingListParams,
   OpsProcessingListResponse,
 } from './opsTypes';
@@ -168,6 +170,52 @@ function isCaseDetailResponse(data: unknown): data is OpsCaseDetailResponse {
   );
 }
 
+function isConversationSummary(item: unknown): boolean {
+  if (!isPlainObject(item)) {
+    return false;
+  }
+  return (
+    hasNumberField(item, 'conversation_id') &&
+    typeof item.session_reference === 'string' &&
+    typeof item.current_state === 'string' &&
+    typeof item.status === 'string' &&
+    typeof item.is_terminal === 'boolean' &&
+    typeof item.created_at === 'string' &&
+    typeof item.updated_at === 'string' &&
+    hasNumberField(item, 'message_count') &&
+    hasNumberField(item, 'event_count') &&
+    typeof item.has_case === 'boolean'
+  );
+}
+
+function isOpsMessageItem(item: unknown): boolean {
+  if (!isPlainObject(item)) {
+    return false;
+  }
+  return (
+    hasNumberField(item, 'message_id') &&
+    typeof item.role === 'string' &&
+    typeof item.content === 'string' &&
+    typeof item.created_at === 'string'
+  );
+}
+
+function isProcessingRecordItem(item: unknown): boolean {
+  if (!isPlainObject(item)) {
+    return false;
+  }
+  return (
+    hasNumberField(item, 'process_id') &&
+    hasNumberField(item, 'conversation_id') &&
+    typeof item.session_reference === 'string' &&
+    hasNumberField(item, 'message_id') &&
+    typeof item.message_reference === 'string' &&
+    typeof item.status === 'string' &&
+    hasNumberField(item, 'attempt_count') &&
+    typeof item.created_at === 'string'
+  );
+}
+
 function isConversationDetailResponse(
   data: unknown,
 ): data is OpsConversationDetailResponse {
@@ -175,11 +223,22 @@ function isConversationDetailResponse(
     return false;
   }
   return (
+    typeof data.simulation_notice === 'string' &&
     hasNumberField(data, 'conversation_id') &&
     typeof data.session_reference === 'string' &&
     typeof data.current_state === 'string' &&
+    typeof data.status === 'string' &&
+    typeof data.is_terminal === 'boolean' &&
+    typeof data.created_at === 'string' &&
+    typeof data.updated_at === 'string' &&
     Array.isArray(data.messages) &&
-    Array.isArray(data.events)
+    data.messages.every(isOpsMessageItem) &&
+    Array.isArray(data.events) &&
+    data.events.every(isOpsEventItem) &&
+    Array.isArray(data.transaction_candidates) &&
+    Array.isArray(data.draft_history) &&
+    Array.isArray(data.confirmations) &&
+    Array.isArray(data.processing_records)
   );
 }
 
@@ -424,7 +483,11 @@ export const opsApiClient = {
     return requestOpsJson(
       '/api/v1/ops/conversations',
       apiKey,
-      (data): data is OpsConversationListResponse => isPaginatedResponse(data),
+      (data): data is OpsConversationListResponse =>
+        isPaginatedResponse(data) &&
+        ((data as Record<string, unknown>).items as unknown[]).every(
+          isConversationSummary,
+        ),
       params,
       options,
     );
@@ -436,6 +499,16 @@ export const opsApiClient = {
     params?: OpsConversationDetailParams,
     options?: OpsRequestOptions,
   ): Promise<OpsConversationDetailResponse> {
+    if (!Number.isInteger(conversationId) || conversationId <= 0) {
+      return Promise.reject(
+        new OpsApiError(
+          'validation',
+          null,
+          'INVALID_CONVERSATION_ID',
+          'Conversation ID must be a positive integer.',
+        ),
+      );
+    }
     return requestOpsJson(
       `/api/v1/ops/conversations/${encodeURIComponent(String(conversationId))}`,
       apiKey,
@@ -451,12 +524,52 @@ export const opsApiClient = {
     params?: OpsEventListParams,
     options?: OpsRequestOptions,
   ): Promise<OpsEventListResponse> {
+    if (!Number.isInteger(conversationId) || conversationId <= 0) {
+      return Promise.reject(
+        new OpsApiError(
+          'validation',
+          null,
+          'INVALID_CONVERSATION_ID',
+          'Conversation ID must be a positive integer.',
+        ),
+      );
+    }
     return requestOpsJson(
       `/api/v1/ops/conversations/${encodeURIComponent(String(conversationId))}/events`,
       apiKey,
       (data): data is OpsEventListResponse =>
         isPaginatedResponse(data) &&
-        hasNumberField(data as Record<string, unknown>, 'conversation_id'),
+        hasNumberField(data as Record<string, unknown>, 'conversation_id') &&
+        ((data as Record<string, unknown>).items as unknown[]).every(isOpsEventItem),
+      params,
+      options,
+    );
+  },
+
+  listEvents(
+    apiKey: string,
+    params?: OpsGlobalEventListParams,
+    options?: OpsRequestOptions,
+  ): Promise<OpsGlobalEventListResponse> {
+    if (
+      params?.conversation_id !== undefined &&
+      (!Number.isInteger(params.conversation_id) || params.conversation_id <= 0)
+    ) {
+      return Promise.reject(
+        new OpsApiError(
+          'validation',
+          null,
+          'INVALID_CONVERSATION_ID',
+          'Conversation ID must be a positive integer.',
+        ),
+      );
+    }
+    return requestOpsJson(
+      '/api/v1/ops/events',
+      apiKey,
+      (data): data is OpsGlobalEventListResponse =>
+        isPaginatedResponse(data) &&
+        ((data as Record<string, unknown>).items as unknown[]).every(isOpsEventItem),
       params,
       options,
     );
@@ -470,7 +583,11 @@ export const opsApiClient = {
     return requestOpsJson(
       '/api/v1/ops/processing',
       apiKey,
-      (data): data is OpsProcessingListResponse => isPaginatedResponse(data),
+      (data): data is OpsProcessingListResponse =>
+        isPaginatedResponse(data) &&
+        ((data as Record<string, unknown>).items as unknown[]).every(
+          isProcessingRecordItem,
+        ),
       params,
       options,
     );

@@ -59,7 +59,7 @@ A milestone or final release is only complete when every relevant criterion belo
   7. Evaluation
   8. Settings
 - [x] Every metric, table row, and event timeline returned by the backend Operations API is derived strictly from persisted SQLite data (zero hardcoded or fabricated numbers).
-  *(Operations Console `Overview`, `Dispute Cases` list, and `Case Detail` UI views added in Milestones 9–10; `Conversations`, `Agent Activity`, and `Processing & Failures` remain coming-soon placeholders until subsequent milestones.)*
+  *(Operations Console `Overview`, `Dispute Cases` list, `Case Detail`, `Conversations` list, and `Conversation Detail` UI views added in Milestones 9–11; `Agent Activity` and `Processing & Failures` remain coming-soon placeholders until subsequent milestones.)*
 
 ---
 

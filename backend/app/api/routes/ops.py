@@ -14,6 +14,7 @@ from app.schemas.ops import (
     OpsConversationListResponse,
     OpsDashboardResponse,
     OpsEventListResponse,
+    OpsGlobalEventListResponse,
     OpsProcessingListResponse,
 )
 from app.services.ops_auth import require_ops_auth
@@ -144,6 +145,32 @@ def list_ops_conversation_events(
         offset=offset,
         event_type=event_type,
         event_status=event_status,
+        app_settings=app_settings,
+    )
+
+
+@router.get("/events", response_model=OpsGlobalEventListResponse)
+def list_ops_events(
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    event_type: str | None = Query(default=None, max_length=64),
+    event_status: str | None = Query(default=None, max_length=32),
+    conversation_id: int | None = Query(default=None, gt=0),
+    created_from: str | None = Query(default=None, max_length=40),
+    created_to: str | None = Query(default=None, max_length=40),
+    db: Session = Depends(get_db),
+    app_settings: Settings = Depends(get_settings),
+) -> OpsGlobalEventListResponse:
+    """List persisted agent events across conversations with sanitized summaries."""
+    return OpsService.list_events(
+        db,
+        limit=limit,
+        offset=offset,
+        event_type=event_type,
+        event_status=event_status,
+        conversation_id=conversation_id,
+        created_from=created_from,
+        created_to=created_to,
         app_settings=app_settings,
     )
 

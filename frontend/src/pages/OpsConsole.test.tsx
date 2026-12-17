@@ -93,12 +93,12 @@ describe('Operations Console authentication, routing, security, and dashboard st
     vi.restoreAllMocks();
   });
 
-  it('preserves customer placeholder route and redirects unauthenticated ops routes to /ops/login', () => {
+  it('renders customer portal home route at / cleanly separated from /ops/login', () => {
     renderFullApp(['/']);
     expect(
-      screen.getByText(/Customer Portal UI Pending Future Milestone/i),
+      screen.getByRole('heading', { name: /Report and review a payment dispute clearly/i }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Open Operations Console/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Operations Console/i })).toHaveAttribute(
       'href',
       '/ops/login',
     );
@@ -139,14 +139,26 @@ describe('Operations Console authentication, routing, security, and dashboard st
           { status: 503, headers: { 'Content-Type': 'application/json' } },
         ),
       )
-      // Third submit (verify) + Dashboard mount fetch: return a fresh Response per call.
-      .mockImplementation(
-        async () =>
-          new Response(JSON.stringify(POPULATED_DASHBOARD), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-      );
+      // Third submit (verify), Dashboard mount, and Agent Activity mount fetch: return fresh Response per URL.
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v1/ops/events')) {
+          return new Response(
+            JSON.stringify({
+              items: [],
+              total: 0,
+              limit: 100,
+              offset: 0,
+              has_more: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify(POPULATED_DASHBOARD), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
     globalThis.fetch = fetchMock;
 
     renderFullApp(['/ops/login']);
@@ -184,10 +196,12 @@ describe('Operations Console authentication, routing, security, and dashboard st
     expect(screen.getByText('142')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(secretKey);
 
-    // Navigation to remaining coming-soon route works without fake data.
-    await user.click(screen.getByRole('link', { name: /Conversations/i }));
-    expect(screen.getByText(/Planned in Subsequent Milestone/i)).toBeInTheDocument();
-    expect(screen.getByText(/GET \/api\/v1\/ops\/conversations/i)).toBeInTheDocument();
+    // Navigation to live Agent Activity route works using persisted global events endpoint.
+    await user.click(screen.getByRole('link', { name: /Agent Activity/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/No persisted agent activity yet/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Read-only audit trail/i)).toBeInTheDocument();
 
     // Logout clears in-memory session and returns to /ops/login.
     await user.click(screen.getByRole('button', { name: /Log out/i }));

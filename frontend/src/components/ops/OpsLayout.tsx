@@ -43,21 +43,21 @@ const OPS_NAV_ITEMS: readonly OpsNavItem[] = [
     label: 'Conversations',
     title: 'Customer Conversations',
     icon: MessageSquare,
-    implemented: false,
+    implemented: true,
   },
   {
     to: '/ops/activity',
     label: 'Agent Activity',
     title: 'Agent Activity & Audit Trail',
     icon: Activity,
-    implemented: false,
+    implemented: true,
   },
   {
     to: '/ops/processing',
     label: 'Processing & Failures',
     title: 'Processing & Failures',
     icon: AlertOctagon,
-    implemented: false,
+    implemented: true,
   },
 ];
 

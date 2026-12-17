@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  ArrowRight,
   CreditCard,
   FileText,
-  Info,
   MessageSquare,
 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
@@ -407,12 +407,14 @@ export function OpsCaseDetailPage({
                 </div>
               </dl>
 
-              <div className="mt-4 flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600">
-                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
-                <span>
-                  Read-only conversation transcript and draft revision views will connect
-                  here in the Conversations milestone.
-                </span>
+              <div className="mt-4">
+                <Link
+                  to={`/ops/conversations/${detail.conversation_id}`}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800 transition hover:bg-indigo-100"
+                >
+                  Inspect conversation #{detail.conversation_id}
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
               </div>
             </section>
           </div>

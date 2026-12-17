@@ -283,7 +283,8 @@ npm.cmd run build
   - `/ops/login` — Operations API-key authentication screen.
   - `/ops/overview` — Live protected Operations Overview dashboard (`GET /api/v1/ops/dashboard`).
   - `/ops/cases` & `/ops/cases/:caseReference` — Read-only simulated Dispute Cases list (filters, sorting, `limit`/`offset` pagination) and detailed Case Inspection (`GET /api/v1/ops/cases`, `GET /api/v1/ops/cases/{case_reference}`).
-  - `/ops/conversations`, `/ops/activity`, `/ops/processing` — Protected read-only views showing clearly labelled coming-soon state until their UI milestones.
+  - `/ops/conversations` & `/ops/conversations/:conversationId` — Read-only Conversations ledger (state/session/date filters, sorting, `limit`/`offset` pagination) and full Conversation Journey Inspection (chronological timeline, transaction discovery batches, AI processing records, extracted context & provenance, draft revisions, confirmations, linked case link, and filterable agent events via `GET /api/v1/ops/conversations`, `GET /api/v1/ops/conversations/{conversation_id}`, and `GET /api/v1/ops/conversations/{conversation_id}/events`).
+  - `/ops/activity`, `/ops/processing` — Protected read-only views showing clearly labelled coming-soon state until their UI milestones.
 
 ---
 

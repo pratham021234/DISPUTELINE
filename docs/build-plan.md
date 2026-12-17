@@ -2,7 +2,7 @@
 
 Development proceeds strictly in small, verifiable milestones. Each milestone requires inspection, implementation, test execution, and explicit user approval before moving to the next.
 
-> **Actual Implemented Milestone Progression (Updated through Milestone 10):**
+> **Actual Implemented Milestone Progression (Updated through Milestone 11):**
 > - **M0:** Project initialization, architecture, design decisions, and repository skeleton (Approved).
 > - **M1 / M1.1:** Backend core, SQLite database, synthetic data seeder, and health endpoints (Approved).
 > - **M2 / M2.1:** Deterministic conversation state machine, session ownership, message security, and event logging (Approved).
@@ -13,7 +13,8 @@ Development proceeds strictly in small, verifiable milestones. Each milestone re
 > - **M7:** Two-step explicit customer confirmation (`DisputeConfirmation` hashed tokens, draft version/hash binding, invalidation on draft edits, idempotent cancellation), atomic CAS case creation (`DisputeCase` simulated intake records only), and strict Gemini boundary (Approved).
 > - **M8 / M8.1:** Read-only Operations Console Backend (`/api/v1/ops/*`), fail-closed `OPS_API_KEY` SHA-256 constant-time Bearer boundary, recursive Unicode/secret redaction, bounded detail pagination, and metric integrity audit (Approved).
 > - **M9:** Operations Console Frontend Foundation (`frontend/`) — in-memory Bearer login, protected `/ops/*` shell & navigation, centralized typed Fetch client (`opsApiClient`), live `GET /api/v1/ops/dashboard` Overview page, coming-soon placeholders for subsequent ops views, and preserved `/` separation (Approved).
-> - **M10 (Current):** Operations Console: Dispute Cases (`OpsCasesPage` at `/ops/cases` and `OpsCaseDetailPage` at `/ops/cases/:caseReference`) — strictly read-only case search, server-backed filtering/sorting, `limit`/`offset` pagination, transaction snapshot & customer-vs-summary inspection, chronological lifecycle events, and `401`/`404`/`503` state handling.
+> - **M10:** Operations Console: Dispute Cases (`OpsCasesPage` at `/ops/cases` and `OpsCaseDetailPage` at `/ops/cases/:caseReference`) — strictly read-only case search, server-backed filtering/sorting, `limit`/`offset` pagination, transaction snapshot & customer-vs-summary inspection, chronological lifecycle events, and `401`/`404`/`503` state handling (Approved).
+> - **M11 (Current):** Operations Console: Conversations & Journey Inspection (`OpsConversationsPage` at `/ops/conversations` and `OpsConversationDetailPage` at `/ops/conversations/:conversationId`) — read-only conversation list, server-backed state/session/date filters, pagination, merged customer/assistant/system timeline, transaction discovery batches, AI processing diagnostics, extracted context & provenance, verbatim explanation vs AI summary separation across draft versions, confirmations, linked case bidirectional navigation, and server-filtered workflow events (`GET /api/v1/ops/conversations/{conversation_id}/events`).
 
 ---
 

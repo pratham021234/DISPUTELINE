@@ -311,6 +311,58 @@ export interface OpsEventListParams {
   event_status?: string;
 }
 
+export const PERSISTED_EVENT_TYPES = [
+  'CONVERSATION_CREATED',
+  'MESSAGE_RECEIVED',
+  'STATE_TRANSITION',
+  'VALIDATION_FAILED',
+  'TRANSACTION_SEARCH_STARTED',
+  'TRANSACTION_SEARCH_COMPLETED',
+  'TRANSACTION_SEARCH_EMPTY',
+  'TRANSACTION_SELECTED',
+  'UNDERSTANDING_STARTED',
+  'UNDERSTANDING_COMPLETED',
+  'UNDERSTANDING_FAILED',
+  'INVALID_MODEL_OUTPUT',
+  'ORCHESTRATION_STARTED',
+  'ORCHESTRATION_LEASE_RECOVERED',
+  'ORCHESTRATION_LEASE_EXPIRED',
+  'ORCHESTRATION_COMPLETED',
+  'ORCHESTRATION_FAILED',
+  'CONTEXT_UPDATED',
+  'CLARIFICATION_REQUESTED',
+  'TRANSACTION_SEARCH_TRIGGERED',
+  'TRANSACTION_CANDIDATES_PRESENTED',
+  'NO_TRANSACTIONS_FOUND',
+  'EXPLANATION_COLLECTED',
+  'DRAFT_PREPARED',
+  'DRAFT_CORRECTED',
+  'CONFIRMATION_REQUESTED',
+  'CONFIRMATION_CONFIRMED',
+  'CONFIRMATION_CANCELLED',
+  'CONFIRMATION_INVALIDATED',
+  'CONFIRMATION_EXPIRED',
+  'DISPUTE_CASE_CREATED',
+] as const;
+
+export interface OpsGlobalEventListParams {
+  limit?: number;
+  offset?: number;
+  event_type?: string;
+  event_status?: string;
+  conversation_id?: number;
+  created_from?: string;
+  created_to?: string;
+}
+
+export interface OpsGlobalEventListResponse {
+  items: OpsEventItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
 export interface OpsProcessingListParams {
   limit?: number;
   offset?: number;

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from datetime import date, datetime, time, timezone
 from typing import Any
@@ -32,6 +33,7 @@ from app.schemas.ops import (
     OpsDraftHistoryItem,
     OpsEventItem,
     OpsEventListResponse,
+    OpsGlobalEventListResponse,
     OpsMessageItem,
     OpsProcessingListResponse,
     OpsProcessingRecordItem,
@@ -53,7 +55,7 @@ _CASE_DETAIL_EVENT_CAP = 200
 _DB_URI_PATTERN = re.compile(
     r"(?i)\b(?:sqlite|postgres(?:ql)?|mysql|mariadb|mssql|mongodb)(?:\+[a-z0-9_]+)?://[^\s\"'<>]+"
 )
-_BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}")
+_BEARER_PATTERN = re.compile(r"(?i)(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/=-]{6,}")
 _TRACEBACK_BLOCK_PATTERN = re.compile(r"(?s)Traceback \(most recent call last\):.*")
 _TRACE_FRAME_PATTERN = re.compile(r'File\s+"[^"]+",\s+line\s+\d+(?:,\s+in\s+\S+)?')
 
@@ -120,10 +122,24 @@ def _sanitize_ops_text(
     value: str | None,
     *,
     configured_secrets: tuple[str, ...] = (),
+    _allow_json_unwrap: bool = True,
 ) -> str | None:
     """Recursively scrub credentials, DB URIs, Bearer tokens, and tracebacks before ops output."""
     if value is None:
         return None
+    if _allow_json_unwrap:
+        stripped = value.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, (dict, list)):
+                # Unwrap serialized JSON summaries so \uXXXX escapes and \" quotes cannot hide secrets.
+                sanitized_nested = _sanitize_json_value(
+                    parsed, configured_secrets=configured_secrets
+                )
+                return json.dumps(sanitized_nested, ensure_ascii=False)
     cleaned = redact_sensitive_text(value)
     for secret in configured_secrets:
         if secret in cleaned:
@@ -141,14 +157,18 @@ def _sanitize_json_value(
     configured_secrets: tuple[str, ...] = (),
 ) -> Any:
     if isinstance(value, str):
-        return _sanitize_ops_text(value, configured_secrets=configured_secrets)
+        return _sanitize_ops_text(
+            value, configured_secrets=configured_secrets, _allow_json_unwrap=False
+        )
     if isinstance(value, list):
         return [_sanitize_json_value(item, configured_secrets=configured_secrets) for item in value]
     if isinstance(value, dict):
         return {
-            str(_sanitize_ops_text(str(k), configured_secrets=configured_secrets)): _sanitize_json_value(
-                v, configured_secrets=configured_secrets
-            )
+            str(
+                _sanitize_ops_text(
+                    str(k), configured_secrets=configured_secrets, _allow_json_unwrap=False
+                )
+            ): _sanitize_json_value(v, configured_secrets=configured_secrets)
             for k, v in value.items()
         }
     return value
@@ -215,6 +235,36 @@ def _build_snapshot(
     allowed_keys = set(DraftTransactionSnapshot.model_fields.keys())
     filtered = {k: v for k, v in sanitized.items() if k in allowed_keys}
     return DraftTransactionSnapshot.model_validate(filtered)
+
+
+def _parse_event_filters(
+    *,
+    event_type: str | None,
+    event_status: str | None,
+) -> list[Any]:
+    """Validate optional EventType / EventStatus query filters uniformly."""
+    filters: list[Any] = []
+    if event_type is not None and event_type.strip():
+        normalized_type = event_type.strip().upper()
+        try:
+            EventType(normalized_type)
+        except ValueError as exc:
+            raise OpsValidationError(
+                f"Unsupported event_type filter '{event_type}'."
+            ) from exc
+        filters.append(AgentEvent.event_type == normalized_type)
+
+    if event_status is not None and event_status.strip():
+        normalized_status = event_status.strip().upper()
+        try:
+            EventStatus(normalized_status)
+        except ValueError as exc:
+            raise OpsValidationError(
+                f"Unsupported event_status filter '{event_status}'."
+            ) from exc
+        filters.append(AgentEvent.event_status == normalized_status)
+
+    return filters
 
 
 def _to_event_item(
@@ -1039,26 +1089,10 @@ class OpsService:
             raise ConversationNotFoundError()
         session_reference = str(conv_row[1])
 
-        filters = [AgentEvent.conversation_id == conversation_id]
-        if event_type is not None and event_type.strip():
-            normalized_type = event_type.strip().upper()
-            try:
-                EventType(normalized_type)
-            except ValueError as exc:
-                raise OpsValidationError(
-                    f"Unsupported event_type filter '{event_type}'."
-                ) from exc
-            filters.append(AgentEvent.event_type == normalized_type)
-
-        if event_status is not None and event_status.strip():
-            normalized_status = event_status.strip().upper()
-            try:
-                EventStatus(normalized_status)
-            except ValueError as exc:
-                raise OpsValidationError(
-                    f"Unsupported event_status filter '{event_status}'."
-                ) from exc
-            filters.append(AgentEvent.event_status == normalized_status)
+        filters = [
+            AgentEvent.conversation_id == conversation_id,
+            *_parse_event_filters(event_type=event_type, event_status=event_status),
+        ]
 
         total = int(
             db.scalar(select(func.count(AgentEvent.id)).where(*filters)) or 0
@@ -1085,6 +1119,63 @@ class OpsService:
                 session_reference, configured_secrets=configured_secrets
             )
             or "",
+            items=items,
+            total=total,
+            limit=limit,
+            offset=offset,
+            has_more=(offset + len(items)) < total,
+        )
+
+    @staticmethod
+    def list_events(
+        db: Session,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        event_type: str | None = None,
+        event_status: str | None = None,
+        conversation_id: int | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+        app_settings: Settings | None = None,
+    ) -> OpsGlobalEventListResponse:
+        """Return paginated, filtered global agent events newest-first with no N+1 queries."""
+        configured_secrets = _extract_configured_secrets(app_settings)
+        start_dt, end_dt = _validate_date_range(created_from, created_to)
+        filters = _parse_event_filters(event_type=event_type, event_status=event_status)
+
+        if conversation_id is not None:
+            filters.append(AgentEvent.conversation_id == conversation_id)
+
+        if start_dt is not None:
+            filters.append(AgentEvent.created_at >= start_dt)
+        if end_dt is not None:
+            filters.append(AgentEvent.created_at <= end_dt)
+
+        total = int(
+            db.scalar(select(func.count(AgentEvent.id)).where(*filters)) or 0
+        )
+        rows = (
+            db.scalars(
+                select(AgentEvent)
+                .options(joinedload(AgentEvent.conversation))
+                .where(*filters)
+                .order_by(AgentEvent.created_at.desc(), AgentEvent.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+            .unique()
+            .all()
+        )
+        items = [
+            _to_event_item(
+                event,
+                session_reference=event.conversation.session_reference,
+                configured_secrets=configured_secrets,
+            )
+            for event in rows
+        ]
+        return OpsGlobalEventListResponse(
             items=items,
             total=total,
             limit=limit,
