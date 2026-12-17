@@ -796,8 +796,11 @@ class ConversationOrchestrationService:
 
         state_before = conversation.current_state
         try:
-            # Reload owned conversation inside post-Gemini transaction.
+            # Expire stale pre-Gemini ORM cache (expire_on_commit=False) before post-Gemini writes
+            # so concurrent commits (such as PATCH /draft) are read freshly from SQLite.
+            db.expire_all()
             db.refresh(conversation)
+            db.refresh(message)
             last_assistant_content = db.scalar(
                 select(Message.content)
                 .where(

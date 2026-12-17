@@ -39,6 +39,7 @@ from app.services.exceptions import (
     DisputeLineError,
     DraftNotFoundError,
     DraftOperationError,
+    DraftVersionConflictError,
     MessageValidationError,
 )
 from app.services.message_service import MessageService
@@ -389,6 +390,7 @@ class DisputeDraftService:
         state["structured_summary"] = interpretation.structured_summary
 
         # 2. Merge issue_category cleanly.
+        cat_prov_source = (provenance.get("issue_category") or {}).get("source")
         incoming_cat = interpretation.issue_category
         if incoming_cat != IssueCategory.UNKNOWN:
             if context.issue_category in (None, IssueCategory.UNKNOWN.value):
@@ -410,6 +412,9 @@ class DisputeDraftService:
                         "previous_value": prev_cat,
                         "updated_at": now_iso,
                     }
+                elif cat_prov_source == "CUSTOMER_CORRECTION":
+                    # Preserve explicit customer PATCH category over stale non-correction AI classification.
+                    pass
                 elif conversation.current_state == ConversationState.EXPLANATION_COLLECTION.value:
                     # Only flag category conflict if customer introduces contradictory category mid-explanation.
                     prev_cat = context.issue_category
@@ -552,6 +557,19 @@ class DisputeDraftService:
                     "previous_value": existing_val,
                     "updated_at": now_iso,
                 }
+            elif (provenance.get(fname) or {}).get("source") == "CUSTOMER_CORRECTION":
+                # Preserve explicit customer PATCH edit against non-correction AI paraphrases.
+                if fname in _CONFLICT_TRACKED_TEXT_FIELDS:
+                    state[fname] = None
+                    active_conflicts.add(fname)
+                    provenance[fname] = {
+                        "source": "AI_EXTRACTION",
+                        "status": "CONFLICT",
+                        "message_id": message.id,
+                        "candidate_values": [existing_val, incoming_val],
+                        "updated_at": now_iso,
+                    }
+                continue
             elif fname in _CONFLICT_TRACKED_TEXT_FIELDS:
                 state[fname] = None
                 active_conflicts.add(fname)
@@ -764,8 +782,11 @@ class DisputeDraftService:
         is_complete: bool,
         missing_fields: list[str],
         event_type: EventType = EventType.DRAFT_PREPARED,
+        expected_draft_id: int | None = None,
+        expected_version: int | None = None,
+        expected_content_hash: str | None = None,
     ) -> DisputeDraft:
-        """Atomically supersede any prior active draft and stage the next DisputeDraft version."""
+        """Atomically supersede any prior active draft (with optional CAS check) and stage next version."""
         snapshot = build_transaction_snapshot(selected_tx)
         category = context.issue_category or IssueCategory.UNKNOWN.value
         explanation_text = (state.get("customer_explanation") or "").strip() or (
@@ -795,14 +816,56 @@ class DisputeDraftService:
         )
 
         # Supersede any currently active draft before inserting the incremented version.
-        db.execute(
-            update(DisputeDraft)
-            .where(
-                DisputeDraft.conversation_id == conversation.id,
-                DisputeDraft.status.in_(_DRAFT_ACTIVE_STATUSES),
+        if expected_version is not None:
+            cas_stmt = (
+                update(DisputeDraft)
+                .where(
+                    DisputeDraft.conversation_id == conversation.id,
+                    DisputeDraft.draft_version == expected_version,
+                    DisputeDraft.status.in_(_DRAFT_ACTIVE_STATUSES),
+                )
             )
-            .values(status=DraftStatus.SUPERSEDED.value, updated_at=utc_now())
-        )
+            if expected_draft_id is not None:
+                cas_stmt = cas_stmt.where(DisputeDraft.id == expected_draft_id)
+            if expected_content_hash is not None:
+                cas_stmt = cas_stmt.where(DisputeDraft.content_hash == expected_content_hash)
+            cas_res = db.execute(
+                cas_stmt.values(status=DraftStatus.SUPERSEDED.value, updated_at=utc_now())
+            )
+            if cas_res.rowcount == 0:
+                db.rollback()
+                latest_ver = db.scalar(
+                    select(DisputeDraft.draft_version)
+                    .where(
+                        DisputeDraft.conversation_id == conversation.id,
+                        DisputeDraft.status.in_(_DRAFT_ACTIVE_STATUSES),
+                    )
+                    .order_by(DisputeDraft.draft_version.desc())
+                    .limit(1)
+                )
+                EventService.record_event(
+                    db,
+                    conversation_id=conversation.id,
+                    event_type=EventType.VALIDATION_FAILED,
+                    event_status=EventStatus.FAILED,
+                    input_summary=f"expected_version={expected_version}",
+                    output_summary=f"Rejected stale draft CAS update (current_version={latest_ver})",
+                    error_code="STALE_DRAFT_VERSION",
+                )
+                db.commit()
+                raise DraftVersionConflictError(
+                    expected_version=expected_version,
+                    current_version=latest_ver,
+                )
+        else:
+            db.execute(
+                update(DisputeDraft)
+                .where(
+                    DisputeDraft.conversation_id == conversation.id,
+                    DisputeDraft.status.in_(_DRAFT_ACTIVE_STATUSES),
+                )
+                .values(status=DraftStatus.SUPERSEDED.value, updated_at=utc_now())
+            )
         db.flush()
 
         max_ver = db.scalar(
@@ -1040,6 +1103,27 @@ class DisputeDraftService:
         if existing_draft is None:
             raise DraftNotFoundError()
 
+        if existing_draft.draft_version != payload.expected_version or (
+            payload.expected_content_hash is not None
+            and existing_draft.content_hash != payload.expected_content_hash
+        ):
+            EventService.record_event(
+                db,
+                conversation_id=conversation.id,
+                event_type=EventType.VALIDATION_FAILED,
+                event_status=EventStatus.FAILED,
+                input_summary=f"expected_version={payload.expected_version}",
+                output_summary=(
+                    f"Rejected stale draft correction (current_version={existing_draft.draft_version})"
+                ),
+                error_code="STALE_DRAFT_VERSION",
+            )
+            db.commit()
+            raise DraftVersionConflictError(
+                expected_version=payload.expected_version,
+                current_version=existing_draft.draft_version,
+            )
+
         context = db.scalar(
             select(ConversationContext).where(
                 ConversationContext.conversation_id == conversation.id
@@ -1065,10 +1149,20 @@ class DisputeDraftService:
         now_iso = utc_now().isoformat()
         cleared_fields: list[str] = []
 
-        # Ensure sensitive credentials cannot enter even indirectly.
+        # Ensure sensitive credentials cannot enter even indirectly (e.g., direct service call).
         for fname in EDITABLE_DRAFT_FIELDS:
             val = getattr(payload, fname)
             if isinstance(val, str) and detect_sensitive_data(val).found:
+                EventService.record_event(
+                    db,
+                    conversation_id=conversation.id,
+                    event_type=EventType.VALIDATION_FAILED,
+                    event_status=EventStatus.FAILED,
+                    input_summary="draft_correction",
+                    output_summary="Rejected sensitive credentials in draft correction",
+                    error_code="SENSITIVE_DATA_REJECTED",
+                )
+                db.commit()
                 raise MessageValidationError(
                     "Draft correction contains sensitive credentials and cannot be saved.",
                     error_code="SENSITIVE_DATA_REJECTED",
@@ -1083,10 +1177,22 @@ class DisputeDraftService:
                     prev_val = state.get(field_to_clear)
                     state[field_to_clear] = None
                 unknown_set.discard(field_to_clear)
-                cleared_fields.append(field_to_clear)
+                if prev_val is not None:
+                    cleared_fields.append(field_to_clear)
                 provenance[field_to_clear] = {
                     "source": "CUSTOMER_CORRECTION",
                     "status": "CLEARED_BY_CUSTOMER",
+                    "previous_value": prev_val,
+                    "updated_at": now_iso,
+                }
+
+            for field_unknown in payload.mark_unknown_fields:
+                prev_val = state.get(field_unknown)
+                state[field_unknown] = None
+                unknown_set.add(field_unknown)
+                provenance[field_unknown] = {
+                    "source": "CUSTOMER_CORRECTION",
+                    "status": "UNKNOWN_BY_CUSTOMER",
                     "previous_value": prev_val,
                     "updated_at": now_iso,
                 }
@@ -1121,10 +1227,6 @@ class DisputeDraftService:
 
             state["unknown_fields"] = sorted(unknown_set)
             state["provenance"] = provenance
-            context.explanation_state = state
-            context.context_version += 1
-            context.updated_at = utc_now()
-            db.flush()
 
             conflicts = [
                 fname
@@ -1135,6 +1237,56 @@ class DisputeDraftService:
                 context, state, conflicts=conflicts, cleared_this_turn=cleared_fields
             )
 
+            snapshot = build_transaction_snapshot(selected_tx)
+            candidate_missing_or_unknown = sorted(set(missing) | unknown_set)
+            candidate_hash = compute_draft_content_hash(
+                transaction_snapshot=snapshot,
+                issue_category=context.issue_category or IssueCategory.UNKNOWN.value,
+                customer_explanation=(state.get("customer_explanation") or "").strip(),
+                structured_summary=state.get("structured_summary"),
+                expected_outcome=state.get("expected_outcome"),
+                actual_outcome=state.get("actual_outcome"),
+                timeline_details=state.get("timeline_details"),
+                merchant_contacted=state.get("merchant_contacted"),
+                merchant_contact_details=state.get("merchant_contact_details"),
+                refund_reversal_details=state.get("refund_reversal_details"),
+                requested_resolution=state.get("requested_resolution"),
+                missing_or_unknown_fields=candidate_missing_or_unknown,
+            )
+            candidate_status = (
+                DraftStatus.READY_FOR_REVIEW.value
+                if is_complete
+                else DraftStatus.INCOMPLETE.value
+            )
+
+            # Avoid creating duplicate/unnecessary versions on true no-op PATCH corrections.
+            if (
+                candidate_hash == existing_draft.content_hash
+                and candidate_status == existing_draft.status
+                and not cleared_fields
+            ):
+                db.rollback()
+                db.refresh(existing_draft)
+                return DraftCorrectionResponse(
+                    session_reference=conversation.session_reference,
+                    current_state=conversation.current_state,
+                    draft=cls.to_draft_response(
+                        existing_draft,
+                        session_reference=conversation.session_reference,
+                        current_state=conversation.current_state,
+                        selected_tx=selected_tx,
+                    ),
+                    assistant_message=(
+                        f"No material changes were detected; draft remains at Version "
+                        f"{existing_draft.draft_version}."
+                    ),
+                    is_complete=is_complete,
+                    version_created=False,
+                    missing_fields=missing,
+                )
+
+            # Run CAS supersede/insert FIRST (without prior db.flush() holding SQLite write lock)
+            # so racing concurrent PATCH requests serialize atomically on the draft CAS UPDATE.
             new_draft = cls.prepare_or_update_draft(
                 db,
                 conversation,
@@ -1144,7 +1296,15 @@ class DisputeDraftService:
                 is_complete=is_complete,
                 missing_fields=missing,
                 event_type=EventType.DRAFT_CORRECTED,
+                expected_draft_id=existing_draft.id,
+                expected_version=payload.expected_version,
+                expected_content_hash=payload.expected_content_hash,
             )
+
+            context.explanation_state = state
+            context.context_version += 1
+            context.updated_at = utc_now()
+            db.flush()
 
             if is_complete:
                 if conversation.current_state == ConversationState.EXPLANATION_COLLECTION.value:

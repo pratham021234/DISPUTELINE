@@ -564,7 +564,7 @@ def test_draft_corrections_via_patch_and_conversation_versioning_and_incompleten
         # Attempt to modify immutable transaction_snapshot / amount -> 422 rejected!
         bad_tx_patch = client.patch(
             f"/api/v1/conversations/{session_ref}/draft",
-            json={"transaction_id": 999, "amount": "10.00"},
+            json={"expected_version": 1, "transaction_id": 999, "amount": "10.00"},
         )
         assert bad_tx_patch.status_code == 422
         assert bad_tx_patch.json()["error"]["code"] == "REQUEST_VALIDATION_FAILED"
@@ -572,7 +572,7 @@ def test_draft_corrections_via_patch_and_conversation_versioning_and_incompleten
         # Attempt to clear transaction field -> 422 rejected!
         bad_clear = client.patch(
             f"/api/v1/conversations/{session_ref}/draft",
-            json={"clear_fields": ["transaction_reference"]},
+            json={"expected_version": 1, "clear_fields": ["transaction_reference"]},
         )
         assert bad_clear.status_code == 422
 
@@ -592,6 +592,7 @@ def test_draft_corrections_via_patch_and_conversation_versioning_and_incompleten
         patch_ok = client.patch(
             f"/api/v1/conversations/{session_ref}/draft",
             json={
+                "expected_version": 2,
                 "merchant_contacted": True,
                 "merchant_contact_details": "Spoke with manager yesterday",
                 "timeline_details": "Charged 2026-12-12, contacted merchant 2026-12-15",
@@ -611,7 +612,7 @@ def test_draft_corrections_via_patch_and_conversation_versioning_and_incompleten
         # Clearing a required field makes draft incomplete -> transitions back to EXPLANATION_COLLECTION (v4 INCOMPLETE)!
         patch_inc = client.patch(
             f"/api/v1/conversations/{session_ref}/draft",
-            json={"clear_fields": ["expected_outcome"]},
+            json={"expected_version": 3, "clear_fields": ["expected_outcome"]},
         )
         assert patch_inc.status_code == 200
         p4 = patch_inc.json()
@@ -758,7 +759,7 @@ def test_security_ownership_unicode_secrets_unselected_tx_and_rollback(
         assert (
             client.patch(
                 f"/api/v1/conversations/{sess_b}/draft",
-                json={"requested_resolution": "Refund"},
+                json={"expected_version": 1, "requested_resolution": "Refund"},
             ).status_code
             == 409
         )
@@ -813,7 +814,7 @@ def test_security_ownership_unicode_secrets_unselected_tx_and_rollback(
         # Unicode secret on PATCH /draft rejected without mutating v1
         bad_patch = client.patch(
             f"/api/v1/conversations/{sess_a}/draft",
-            json={"customer_explanation": "C\u200bVV is 742"},
+            json={"expected_version": 1, "customer_explanation": "C\u200bVV is 742"},
         )
         assert bad_patch.status_code == 422
 
@@ -823,14 +824,14 @@ def test_security_ownership_unicode_secrets_unselected_tx_and_rollback(
         assert (
             client.patch(
                 f"/api/v1/conversations/{sess_b}/draft",
-                json={"requested_resolution": "Refund"},
+                json={"expected_version": 1, "requested_resolution": "Refund"},
             ).status_code
             == 409
         )
         assert (
             client.patch(
                 "/api/v1/conversations/sess_does_not_exist/draft",
-                json={"requested_resolution": "Refund"},
+                json={"expected_version": 1, "requested_resolution": "Refund"},
             ).status_code
             == 404
         )

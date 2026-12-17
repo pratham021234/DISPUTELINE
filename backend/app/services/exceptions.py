@@ -224,3 +224,26 @@ class DraftOperationError(DisputeLineError):
             message=message,
             status_code=status_code,
         )
+
+
+class DraftVersionConflictError(DisputeLineError):
+    """Raised when a draft correction targets a stale version or concurrent edit wins first."""
+
+    def __init__(
+        self,
+        *,
+        expected_version: int,
+        current_version: int | None = None,
+    ) -> None:
+        details: dict[str, Any] = {"expected_version": expected_version}
+        if current_version is not None:
+            details["current_version"] = current_version
+        super().__init__(
+            code="STALE_DRAFT_VERSION",
+            message=(
+                f"Dispute draft version {expected_version} is stale; refresh the latest draft "
+                "before applying further corrections."
+            ),
+            status_code=409,
+            details=details,
+        )

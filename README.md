@@ -215,7 +215,7 @@ $proc2 | ConvertTo-Json -Depth 5
 # 4. After candidate selection -> submit explanation via /messages + /process, then retrieve or patch draft:
 Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/explanation-status" | ConvertTo-Json -Depth 5
 Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/draft" | ConvertTo-Json -Depth 5
-$patchBody = '{"requested_resolution":"Reverse the duplicate charge","merchant_contacted":true}'
+$patchBody = '{"expected_version":1,"requested_resolution":"Reverse the duplicate charge","merchant_contacted":true}'
 Invoke-RestMethod -Method Patch -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/draft" -ContentType "application/json" -Body $patchBody | ConvertTo-Json -Depth 5
 ```
 
