@@ -172,6 +172,13 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-23: In-Memory Operations Frontend Session & Separate Protected Routes (Milestone 9)
+
+- **Decision:** Build the Operations Console frontend (`frontend/`) with React 19, TypeScript, Vite, React Router, Tailwind CSS, Lucide icons, and Vitest, keeping `OPS_API_KEY` strictly in React `useState` memory (`OpsAuthContext`), validating credentials against `GET /api/v1/ops/dashboard` before entering protected `/ops/*` routes, separating `/` (`CustomerPortalPlaceholderPage`) from `/ops/*`, and rendering `OpsDashboardPage` strictly from real Milestone 8 backend metrics (showing skeleton loaders while fetching, alert panels on `401`/`503`/network/malformed errors without fake zeros, and clearly labelled coming-soon views for Cases, Conversations, Agent Activity, and Processing & Failures).
+- **Rationale & Known Limitations:** Prevents credential exfiltration via browser storage (`localStorage`/`sessionStorage`/`IndexedDB`/cookies) or Vite build-time env exposure (`VITE_*`), guarantees the backend validates every request, and prevents misleading hardcoded or stale metrics. Limitations: reloading the browser tab intentionally clears the in-memory session and requires re-entering `OPS_API_KEY`; shared-key auth does not provide multi-user roles or SSO; and detailed ops inspection tables/customer portal voice UI remain for subsequent milestones.
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

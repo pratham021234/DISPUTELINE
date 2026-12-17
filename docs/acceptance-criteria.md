@@ -59,6 +59,7 @@ A milestone or final release is only complete when every relevant criterion belo
   7. Evaluation
   8. Settings
 - [x] Every metric, table row, and event timeline returned by the backend Operations API is derived strictly from persisted SQLite data (zero hardcoded or fabricated numbers).
+  *(Operations Console `Overview`, `Dispute Cases` list, and `Case Detail` UI views added in Milestones 9–10; `Conversations`, `Agent Activity`, and `Processing & Failures` remain coming-soon placeholders until subsequent milestones.)*
 
 ---
 
@@ -72,6 +73,6 @@ A milestone or final release is only complete when every relevant criterion belo
 
 ## 6. Verification & Testing Quality
 
-- [ ] Backend `pytest` suite passes after final edits with real assertions covering state machine, transaction scoping, draft/confirmation integrity, idempotency, Gemini schema/failure handling, and ops endpoints.
-- [ ] Frontend TypeScript typecheck and build succeed cleanly without errors.
-- [ ] All claimed behaviors have been directly executed and observed.
+- [x] Backend `pytest` suite passes after final edits with real assertions covering state machine, transaction scoping, draft/confirmation integrity, idempotency, Gemini schema/failure handling, and ops endpoints.
+- [x] Frontend TypeScript typecheck, ESLint, Vitest unit/component suite, and Vite production build succeed cleanly without errors.
+- [x] All claimed behaviors have been directly executed and observed.

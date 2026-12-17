@@ -101,17 +101,24 @@ disputeline-ai/
 │   └── .env.example
 ├── frontend/
 │   ├── src/
-│   │   ├── api/                    # Typed Fetch API client & shared TypeScript contracts
-│   │   ├── hooks/                  # useSpeechRecognition, useSpeechSynthesis, polling/session hooks
-│   │   ├── components/             # Reusable banking UI, transcript, candidate cards, draft review, ops tables
-│   │   ├── pages/
-│   │   │   ├── customer/           # Customer Portal flow
-│   │   │   └── ops/                # Operations Console views (Overview, Conversations, Detail, Cases, Quality, Failures, Eval, Settings)
-│   │   ├── App.tsx
+│   │   ├── api/                    # Typed Fetch API client (opsClient.ts), contracts (opsTypes.ts) & client tests
+│   │   ├── auth/                   # In-memory OpsAuthContext (OPS_API_KEY Bearer session without storage persistence)
+│   │   ├── components/
+│   │   │   └── ops/                # OpsLayout, ProtectedOpsRoute, CaseStatusBadge, MetricCard, BreakdownListCard, SimulationNoticeBanner, OpsStatePanels
+│   │   ├── pages/                  # CustomerPortalPlaceholderPage (/), OpsLoginPage, OpsDashboardPage, OpsCasesPage (/ops/cases), OpsCaseDetailPage (/ops/cases/:caseReference), OpsComingSoonPage & tests
+│   │   ├── utils/                  # Currency, UTC timestamp, enum & reference formatters (formatters.ts)
+│   │   ├── test/                   # Vitest + @testing-library/jest-dom setup
+│   │   ├── App.tsx                 # Route separation (/ vs /ops/login vs protected /ops/*)
+│   │   ├── index.css
 │   │   └── main.tsx
+│   ├── .env.example                # VITE_API_BASE_URL only (never stores OPS_API_KEY)
+│   ├── eslint.config.js
 │   ├── index.html
 │   ├── package.json
-│   └── tsconfig.json
+│   ├── postcss.config.js
+│   ├── tailwind.config.ts
+│   ├── tsconfig.json
+│   └── vite.config.ts
 ├── docs/
 │   ├── architecture.md
 │   ├── design-decisions.md
@@ -211,7 +218,13 @@ stateDiagram-v2
 - Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`, `ORCHESTRATION_STARTED`, `ORCHESTRATION_LEASE_RECOVERED`, `ORCHESTRATION_LEASE_EXPIRED`, `ORCHESTRATION_COMPLETED`, `ORCHESTRATION_FAILED`, `CONTEXT_UPDATED`, `CLARIFICATION_REQUESTED`, `TRANSACTION_SEARCH_TRIGGERED`, `TRANSACTION_CANDIDATES_PRESENTED`, `NO_TRANSACTIONS_FOUND`, `EXPLANATION_COLLECTED`, `DRAFT_PREPARED`, `DRAFT_CORRECTED`, `CONFIRMATION_REQUESTED`, `CONFIRMATION_CONFIRMED`, `CONFIRMATION_CANCELLED`, `CONFIRMATION_INVALIDATED`, `CONFIRMATION_EXPIRED`, `DISPUTE_CASE_CREATED`.
 - Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
 
-### Read-Only Operations Console Backend (Milestone 8 / Audited 8.1)
+### Read-Only Operations Console Backend (Milestone 8 / Audited 8.1) & Frontend (Milestones 9–10)
+
+- **Operations Frontend Architecture (Milestones 9–10):**
+  - **Route separation (`App.tsx`):** `/` renders `CustomerPortalPlaceholderPage` (explicitly preserving separation from Operations Console until the customer portal UI milestone); `/ops/login` hosts the dedicated Operations sign-in form; protected `/ops/*` routes wrap `OpsLayout` inside `ProtectedOpsRoute` (`/ops/overview` live dashboard, `/ops/cases` live Dispute Cases list, `/ops/cases/:caseReference` read-only Case Detail inspection, plus clearly labelled coming-soon views for `/ops/conversations`, `/ops/activity`, `/ops/processing`).
+  - **Dispute Cases UI & Known Limitations (Milestone 10):** `OpsCasesPage` renders summary cards, server-backed filters (`case_reference` debounced/submit search, `status`, `issue_category`, `created_from`/`created_to`, `sort_by`, `sort_order`), `limit`/`offset` pagination, and clickable rows. Because `GET /api/v1/ops/cases` does not yet filter by `merchant` or `transaction_reference` server-side, those are displayed in the table without fabricating client-side filter controls. `OpsCaseDetailPage` renders Case Overview, Verified Synthetic Transaction Snapshot, Dispute Information (explicitly separating customer `explanation` from `structured_summary`), read-only Conversation Reference (`conversation_id`, `session_reference` — non-linked until Conversations Detail UI lands), and chronological `lifecycle_events`, with zero mutation controls.
+  - **In-memory auth flow (`OpsAuthContext` + `OpsLoginPage`):** Password-style input clears immediately on submission, validates non-empty credentials live against `GET /api/v1/ops/dashboard` (`Authorization: Bearer <key>`), surfaces explicit `401 OPS_UNAUTHORIZED`, `503 OPS_NOT_CONFIGURED`, and network diagnostics, stores the key strictly in React `useState` memory (zero `localStorage`, `sessionStorage`, `IndexedDB`, cookies, URL parameters, `console.*`, or `VITE_OPS_API_KEY`), and automatically revokes the in-memory key back to `/ops/login` if a protected request returns `401`.
+  - **Centralized typed Fetch client (`opsApiClient`):** Configured via `VITE_API_BASE_URL` (default `http://127.0.0.1:8000`), enforces `credentials: 'omit'` and `cache: 'no-store'`, normalizes `401`/`503`/`502`/`504`/`404`/`422`/network/malformed responses into `OpsApiError`, validates JSON payload shapes before rendering, never retries auth failures, and covers all 7 `/api/v1/ops/*` endpoints (`getDashboard`, `listCases`, `getCaseDetail`, `listConversations`, `getConversationDetail`, `listConversationEvents`, `listProcessingRecords`).
 
 All `/api/v1/ops/*` endpoints are strictly HTTP `GET` routes protected by `require_ops_auth` (`HTTPBearer(auto_error=False)` + constant-time SHA-256 `hmac.compare_digest` against `SecretStr` `OPS_API_KEY`; unconfigured key fails closed with `503 OPS_NOT_CONFIGURED`; missing, malformed, tab/multi-space, or incorrect credentials return a uniform `401 OPS_UNAUTHORIZED`).
 

@@ -253,6 +253,40 @@ Tests run against isolated SQLite databases and do not modify `backend/data/disp
 
 ---
 
+## Frontend Setup & Operations Console Foundation (Milestone 9 — Windows PowerShell)
+
+All commands below assume you are in `frontend\` (`cd frontend`) using Windows PowerShell. Notice `npm.cmd` is used to avoid PowerShell script execution-policy issues.
+
+### 1. Install Dependencies & Configure Backend URL
+
+```powershell
+npm.cmd install
+Copy-Item .env.example .env.local
+```
+
+- `VITE_API_BASE_URL` (default: `http://127.0.0.1:8000`) — URL of the running FastAPI backend.
+- **Security invariant:** Never store `OPS_API_KEY` or `GEMINI_API_KEY` in any `VITE_*` variable. Operators enter `OPS_API_KEY` on `/ops/login`, where it is validated live against `GET /api/v1/ops/dashboard` and kept in React `useState` memory only (clearing on reload or logout).
+
+### 2. Start Development Server, Typecheck, Lint, Test & Build
+
+```powershell
+# Ensure backend runs with $env:OPS_API_KEY configured and FRONTEND_ORIGIN matching Vite dev URL (http://localhost:5173):
+npm.cmd run dev
+npm.cmd run typecheck
+npm.cmd run lint
+npm.cmd run test
+npm.cmd run build
+```
+
+- **Routes:**
+  - `/` — Customer Portal placeholder (preserved separate from Operations Console).
+  - `/ops/login` — Operations API-key authentication screen.
+  - `/ops/overview` — Live protected Operations Overview dashboard (`GET /api/v1/ops/dashboard`).
+  - `/ops/cases` & `/ops/cases/:caseReference` — Read-only simulated Dispute Cases list (filters, sorting, `limit`/`offset` pagination) and detailed Case Inspection (`GET /api/v1/ops/cases`, `GET /api/v1/ops/cases/{case_reference}`).
+  - `/ops/conversations`, `/ops/activity`, `/ops/processing` — Protected read-only views showing clearly labelled coming-soon state until their UI milestones.
+
+---
+
 ## Local Environment Notes (Windows)
 
 Verified host environment notes for Windows PowerShell:
