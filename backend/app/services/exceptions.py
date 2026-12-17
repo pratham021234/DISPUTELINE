@@ -196,3 +196,31 @@ class ProcessLeaseExpiredError(DisputeLineError):
             message="Message processing lease expired before persistence could complete.",
             status_code=409,
         )
+
+
+class DraftNotFoundError(DisputeLineError):
+    """Raised when an owned conversation does not yet have an active dispute draft."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="DRAFT_NOT_FOUND",
+            message="No dispute draft has been prepared for this conversation yet.",
+            status_code=404,
+        )
+
+
+class DraftOperationError(DisputeLineError):
+    """Raised when draft preparation or correction violates workflow or immutability invariants."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "INVALID_DRAFT_OPERATION",
+        status_code: int = 409,
+    ) -> None:
+        super().__init__(
+            code=error_code,
+            message=message,
+            status_code=status_code,
+        )

@@ -89,39 +89,95 @@ SessionLocal = create_session_factory(engine)
 
 
 def _ensure_additive_sqlite_columns(target_engine: Engine) -> None:
-    """Safely add additive lease-tracking columns to pre-existing SQLite DBs without data loss."""
+    """Safely add additive columns and indexes to pre-existing SQLite DBs without data loss."""
     if target_engine.dialect.name != "sqlite":
         return
 
     with target_engine.begin() as conn:
-        cols = {
+        mpr_cols = {
             row[1]
             for row in conn.execute(text("PRAGMA table_info(message_process_records)")).fetchall()
         }
-        if not cols:
-            return
-        if "lease_token" not in cols:
-            conn.execute(text("ALTER TABLE message_process_records ADD COLUMN lease_token VARCHAR(64)"))
-        if "processing_started_at" not in cols:
-            conn.execute(
-                text("ALTER TABLE message_process_records ADD COLUMN processing_started_at DATETIME")
-            )
-        if "lease_expires_at" not in cols:
-            conn.execute(
-                text("ALTER TABLE message_process_records ADD COLUMN lease_expires_at DATETIME")
-            )
-        if "attempt_count" not in cols:
+        if mpr_cols:
+            if "lease_token" not in mpr_cols:
+                conn.execute(
+                    text("ALTER TABLE message_process_records ADD COLUMN lease_token VARCHAR(64)")
+                )
+            if "processing_started_at" not in mpr_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE message_process_records "
+                        "ADD COLUMN processing_started_at DATETIME"
+                    )
+                )
+            if "lease_expires_at" not in mpr_cols:
+                conn.execute(
+                    text("ALTER TABLE message_process_records ADD COLUMN lease_expires_at DATETIME")
+                )
+            if "attempt_count" not in mpr_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE message_process_records "
+                        "ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 1"
+                    )
+                )
             conn.execute(
                 text(
-                    "ALTER TABLE message_process_records ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 1"
+                    "CREATE INDEX IF NOT EXISTS ix_message_process_records_lease_expires_at "
+                    "ON message_process_records (lease_expires_at)"
                 )
             )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_message_process_records_lease_expires_at "
-                "ON message_process_records (lease_expires_at)"
+
+        ctx_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(conversation_contexts)")).fetchall()
+        }
+        if ctx_cols and "explanation_state" not in ctx_cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE conversation_contexts "
+                    "ADD COLUMN explanation_state JSON NOT NULL DEFAULT '{}'"
+                )
             )
-        )
+
+        draft_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(dispute_drafts)")).fetchall()
+        }
+        if draft_cols:
+            additive_draft_cols = (
+                ("draft_reference", "VARCHAR(64)"),
+                ("structured_summary", "TEXT"),
+                ("transaction_snapshot", "JSON"),
+                ("expected_outcome", "TEXT"),
+                ("actual_outcome", "TEXT"),
+                ("timeline_details", "TEXT"),
+                ("merchant_contacted", "BOOLEAN"),
+                ("merchant_contact_details", "TEXT"),
+                ("refund_reversal_details", "TEXT"),
+                ("requested_resolution", "TEXT"),
+                ("missing_or_unknown_fields", "JSON NOT NULL DEFAULT '[]'"),
+                ("field_provenance", "JSON NOT NULL DEFAULT '{}'"),
+                ("content_hash", "VARCHAR(64)"),
+            )
+            for col_name, col_def in additive_draft_cols:
+                if col_name not in draft_cols:
+                    conn.execute(
+                        text(f"ALTER TABLE dispute_drafts ADD COLUMN {col_name} {col_def}")
+                    )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ix_dispute_drafts_draft_reference "
+                    "ON dispute_drafts (draft_reference)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_dispute_drafts_one_active_per_conv "
+                    "ON dispute_drafts (conversation_id) "
+                    "WHERE status IN ('DRAFT', 'READY_FOR_REVIEW', 'INCOMPLETE')"
+                )
+            )
 
 
 def init_db(target_engine: Engine | None = None) -> None:

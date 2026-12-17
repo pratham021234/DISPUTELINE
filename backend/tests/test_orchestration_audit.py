@@ -842,12 +842,30 @@ def test_duplicate_clarification_prevention_and_selected_candidate_protection(
                 amount="640.00",
                 issue_summary="UrbanBite Kitchen 640 failed debit.",
             ),
-            # Turn 4 (after explicit selection -> EXPLANATION_COLLECTION): follow-up explanation
-            _interp_json(
-                issue_category="FAILED_DEBIT",
-                merchant="QuickRide Cabs",
-                amount="9999.00",
-                issue_summary="Customer added post-selection note.",
+            # Turn 4 (after explicit selection -> EXPLANATION_COLLECTION): partial explanation
+            json.dumps(
+                {
+                    "issue_category": "FAILED_DEBIT",
+                    "customer_explanation": "The app froze while paying.",
+                    "structured_summary": "Customer reported app freeze while paying.",
+                    "expected_outcome": None,
+                    "actual_outcome": "App froze during checkout.",
+                    "timeline_details": None,
+                    "merchant_contacted": None,
+                    "merchant_contact_details": None,
+                    "refund_or_reversal_promised": None,
+                    "refund_reversal_details": None,
+                    "requested_resolution": None,
+                    "unknown_fields": [],
+                    "rejected_fields": [],
+                    "is_correction": False,
+                    "missing_information": ["expected_outcome"],
+                    "ambiguous_information": [],
+                    "suggested_question": "What happened to the order after the app froze?",
+                    "field_confidence": {"issue_category": 0.9, "actual_outcome": 0.85},
+                    "overall_confidence": 0.85,
+                    "requires_clarification": True,
+                }
             ),
         ]
     )
@@ -880,7 +898,7 @@ def test_duplicate_clarification_prevention_and_selected_candidate_protection(
         # Post-selection message must NOT invalidate SELECTED candidate or trigger a new search!
         r4 = _send_and_process(client, session_ref, "The app froze while paying.")
         assert r4["current_state"] == "EXPLANATION_COLLECTION"
-        assert r4["response_type"] == "PROCESSING_COMPLETED"
+        assert r4["response_type"] == "CLARIFICATION_REQUIRED"
 
         session_factory = create_session_factory(temp_db_engine)
         with session_factory() as verify:

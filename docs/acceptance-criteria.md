@@ -13,8 +13,9 @@ A milestone or final release is only complete when every relevant criterion belo
 - [x] System asks clarifying questions when merchant, amount, timeframe, or issue details are missing or ambiguous.
 - [x] Backend searches synthetic transactions strictly for the conversation's authorized account, supporting approximate amount and date matching.
 - [x] When multiple candidate transactions match, all real candidates (within configured limit) are presented and the customer must explicitly select one.
-- [ ] After selection, the system collects the customer's explanation and prepares a structured dispute draft.
+- [x] After selection, the system collects the customer's explanation and prepares a structured dispute draft.
 - [ ] Customer can review the structured draft, request/make edits, cancel, or explicitly confirm.
+  *(Milestone 6 complete: customer can retrieve structured draft and make/request validated draft edits/revisions; explicit confirmation and cancellation remain for Milestone 7.)*
 - [ ] Case-created confirmation screen displays the persisted case number, linked transaction summary, and draft version.
 
 ---

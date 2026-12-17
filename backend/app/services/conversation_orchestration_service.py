@@ -22,6 +22,7 @@ from app.models.message import Message
 from app.models.message_process_record import MessageProcessRecord
 from app.models.transaction_candidate import TransactionCandidate
 from app.schemas.conversation import MessageResponse
+from app.schemas.draft import DisputeDraftResponse
 from app.schemas.orchestration import (
     InterpretationSummary,
     ProcessMessageResponse,
@@ -31,13 +32,21 @@ from app.schemas.transaction_search import (
     TransactionCandidateResponse,
     TransactionSearchRequest,
 )
-from app.schemas.understanding import ConversationInterpretation, IssueCategory
+from app.schemas.understanding import (
+    ConversationInterpretation,
+    ExplanationInterpretation,
+    IssueCategory,
+)
 from app.services.conversation_state_machine import (
     TERMINAL_STATES,
     ConversationState,
     ConversationStateMachine,
 )
 from app.services.conversation_understanding_service import ConversationUnderstandingService
+from app.services.dispute_draft_service import (
+    DisputeDraftService,
+    build_transaction_snapshot,
+)
 from app.services.event_service import EventService, EventStatus, EventType
 from app.services.exceptions import (
     ConversationTerminalError,
@@ -66,6 +75,7 @@ _ORCHESTRABLE_STATES: frozenset[str] = frozenset(
         ConversationState.ISSUE_COLLECTION.value,
         ConversationState.TRANSACTION_SELECTION.value,
         ConversationState.EXPLANATION_COLLECTION.value,
+        ConversationState.DRAFT_REVIEW.value,
     }
 )
 _TRANSACTION_FIELDS: tuple[str, ...] = (
@@ -710,6 +720,30 @@ class ConversationOrchestrationService:
         resolved_settings = app_settings or get_settings()
 
         message = cls._validate_preconditions(db, conversation, message_id)
+        is_explanation_phase = conversation.current_state in {
+            ConversationState.EXPLANATION_COLLECTION.value,
+            ConversationState.DRAFT_REVIEW.value,
+        }
+
+        selected_tx_snapshot: dict[str, Any] | None = None
+        collected_explanation_fields: dict[str, Any] = {}
+        active_draft_version: int | None = None
+        if is_explanation_phase:
+            # Verify immutable selected transaction BEFORE claiming lease or calling Gemini.
+            verified_tx = DisputeDraftService.get_verified_selected_transaction(db, conversation)
+            selected_tx_snapshot = build_transaction_snapshot(verified_tx)
+            existing_ctx = db.scalar(
+                select(ConversationContext).where(
+                    ConversationContext.conversation_id == conversation.id
+                )
+            )
+            if existing_ctx is not None:
+                collected_explanation_fields = dict(existing_ctx.explanation_state or {})
+                collected_explanation_fields["issue_category"] = existing_ctx.issue_category
+            existing_draft = DisputeDraftService.get_active_draft(db, conversation.id)
+            if existing_draft is not None:
+                active_draft_version = existing_draft.draft_version
+
         record_id, claimed_lease_token, cached_response = cls._claim_or_replay_process_record(
             db,
             conversation,
@@ -721,14 +755,32 @@ class ConversationOrchestrationService:
         assert record_id is not None and claimed_lease_token is not None
 
         # Run Gemini understanding OUTSIDE any long-lived SQLite write transaction.
+        search_interpretation: ConversationInterpretation | None = None
+        explanation_interpretation: ExplanationInterpretation | None = None
         try:
-            interpretation, _model_name = ConversationUnderstandingService.interpret_message(
-                db,
-                conversation,
-                message_id=message.id,
-                gemini_client=gemini_client,
-                app_settings=resolved_settings,
-            )
+            if is_explanation_phase:
+                explanation_interpretation, _model_name = (
+                    ConversationUnderstandingService.interpret_explanation(
+                        db,
+                        conversation,
+                        message_id=message.id,
+                        gemini_client=gemini_client,
+                        selected_transaction_summary=selected_tx_snapshot,
+                        collected_explanation_fields=collected_explanation_fields,
+                        active_draft_version=active_draft_version,
+                        app_settings=resolved_settings,
+                    )
+                )
+            else:
+                search_interpretation, _model_name = (
+                    ConversationUnderstandingService.interpret_message(
+                        db,
+                        conversation,
+                        message_id=message.id,
+                        gemini_client=gemini_client,
+                        app_settings=resolved_settings,
+                    )
+                )
         except DisputeLineError as exc:
             duration_ms = int((time.perf_counter() - started) * 1000)
             cls._mark_process_failed(
@@ -755,130 +807,192 @@ class ConversationOrchestrationService:
                 .order_by(Message.created_at.desc(), Message.id.desc())
                 .limit(1)
             )
-            context, conflict_fields = cls._merge_context(
-                db,
-                conversation,
-                message,
-                interpretation,
-            )
-            cleared_this_turn = sorted(
-                fname
-                for fname, meta in (context.field_provenance or {}).items()
-                if isinstance(meta, dict)
-                and meta.get("status") == "CLEARED_BY_CUSTOMER"
-                and meta.get("message_id") == message.id
-            )
-
             assistant_msg: Message | None = None
             search_reference: str | None = None
             candidate_responses: list[TransactionCandidateResponse] = []
+            dispute_draft_response: DisputeDraftResponse | None = None
             response_type: ProcessResponseType
-            missing_for_response: list[str] = list(context.fields_requiring_clarification)
+            missing_for_response: list[str] = []
             requires_action = True
 
-            if conversation.current_state == ConversationState.EXPLANATION_COLLECTION.value:
-                assistant_msg = MessageService.add_assistant_message(
-                    db,
-                    conversation,
-                    content=(
-                        "Thank you for sharing those details. Your selected transaction and "
-                        "explanation notes are saved for this conversation."
-                    ),
-                    commit=False,
+            if is_explanation_phase:
+                assert explanation_interpretation is not None
+                selected_tx = DisputeDraftService.get_verified_selected_transaction(
+                    db, conversation
                 )
-                response_type = ProcessResponseType.PROCESSING_COMPLETED
-                missing_for_response = []
-                requires_action = False
-            elif conflict_fields:
-                if conversation.current_state == ConversationState.TRANSACTION_SELECTION.value:
-                    db.execute(
-                        update(TransactionCandidate)
-                        .where(
-                            TransactionCandidate.conversation_id == conversation.id,
-                            TransactionCandidate.status == "CANDIDATE",
-                        )
-                        .values(status="NOT_SELECTED")
-                    )
-                    ConversationStateMachine.transition(
+                context, state, conflicts, cleared_exp = (
+                    DisputeDraftService.merge_explanation_into_context(
                         db,
                         conversation,
-                        ConversationState.ISSUE_COLLECTION,
-                        reason="Conflicting transaction details require customer clarification",
+                        message,
+                        explanation_interpretation,
                     )
-                question = _build_conflict_question(conflict_fields, context.field_provenance)
-                assistant_msg = MessageService.add_assistant_message(
-                    db,
-                    conversation,
-                    content=question,
-                    commit=False,
                 )
-                context.last_clarification_key = f"conflict:{','.join(conflict_fields)}"
-                EventService.record_event(
-                    db,
-                    conversation_id=conversation.id,
-                    event_type=EventType.CLARIFICATION_REQUESTED,
-                    event_status=EventStatus.SUCCESS,
-                    input_summary=f"context_version={context.context_version}",
-                    output_summary=f"conflict_fields={','.join(conflict_fields)}",
-                )
-                response_type = ProcessResponseType.CLARIFICATION_REQUIRED
-            elif cleared_this_turn:
-                if conversation.current_state == ConversationState.TRANSACTION_SELECTION.value:
-                    db.execute(
-                        update(TransactionCandidate)
-                        .where(
-                            TransactionCandidate.conversation_id == conversation.id,
-                            TransactionCandidate.status == "CANDIDATE",
-                        )
-                        .values(status="NOT_SELECTED")
+                is_complete, missing_for_response = (
+                    DisputeDraftService.assess_explanation_completeness(
+                        context,
+                        state,
+                        conflicts=conflicts,
+                        cleared_this_turn=cleared_exp,
                     )
-                    ConversationStateMachine.transition(
-                        db,
-                        conversation,
-                        ConversationState.ISSUE_COLLECTION,
-                        reason="Customer invalidated stored transaction detail; awaiting updated value",
-                    )
-                clarify_key = ",".join(cleared_this_turn)
-                question = _build_missing_question(
-                    cleared_this_turn,
-                    is_repeat_clarification=(context.last_clarification_key == clarify_key),
-                    interpretation=interpretation,
-                    context=context,
-                    last_assistant_content=last_assistant_content,
                 )
-                assistant_msg = MessageService.add_assistant_message(
-                    db,
-                    conversation,
-                    content=question,
-                    commit=False,
-                )
-                context.last_clarification_key = clarify_key
-                missing_for_response = sorted(set(missing_for_response) | set(cleared_this_turn))
-                EventService.record_event(
-                    db,
-                    conversation_id=conversation.id,
-                    event_type=EventType.CLARIFICATION_REQUESTED,
-                    event_status=EventStatus.SUCCESS,
-                    input_summary=f"context_version={context.context_version}",
-                    output_summary=f"cleared={clarify_key}",
-                )
-                response_type = ProcessResponseType.CLARIFICATION_REQUIRED
-            else:
-                search_req: TransactionSearchRequest | None = None
-                try:
-                    candidate_req = TransactionSearchRequest(
-                        merchant=context.merchant,
-                        amount=context.amount,
-                        transaction_date=context.transaction_date,
-                        payment_method=context.payment_method,
-                        description=context.description,
-                    )
-                    assess_search_signal_sufficiency(candidate_req)
-                    search_req = candidate_req
-                except (ValidationError, TransactionSearchValidationError):
-                    search_req = None
+                issue_summary_text = explanation_interpretation.structured_summary
 
-                if search_req is None:
+                if conversation.current_state == ConversationState.EXPLANATION_COLLECTION.value:
+                    if is_complete:
+                        draft = DisputeDraftService.prepare_or_update_draft(
+                            db,
+                            conversation,
+                            selected_tx=selected_tx,
+                            context=context,
+                            state=state,
+                            is_complete=True,
+                            missing_fields=missing_for_response,
+                            event_type=EventType.DRAFT_PREPARED,
+                        )
+                        ConversationStateMachine.transition(
+                            db,
+                            conversation,
+                            ConversationState.DRAFT_REVIEW,
+                            reason=f"Prepared structured dispute draft v{draft.draft_version}",
+                        )
+                        summary_text = DisputeDraftService.format_draft_review_message(
+                            draft, selected_tx, is_revision=False
+                        )
+                        assistant_msg = MessageService.add_assistant_message(
+                            db,
+                            conversation,
+                            content=summary_text,
+                            commit=False,
+                        )
+                        dispute_draft_response = DisputeDraftService.to_draft_response(
+                            draft,
+                            session_reference=conversation.session_reference,
+                            current_state=conversation.current_state,
+                            selected_tx=selected_tx,
+                        )
+                        response_type = ProcessResponseType.DRAFT_PREPARED
+                    else:
+                        question = DisputeDraftService.build_clarification_question(
+                            missing_fields=missing_for_response,
+                            conflicts=conflicts,
+                            state=state,
+                            interpretation=explanation_interpretation,
+                            last_assistant_content=last_assistant_content,
+                        )
+                        if missing_for_response:
+                            asked = list(state.get("asked_clarification_keys", []))
+                            if missing_for_response[0] not in asked:
+                                asked.append(missing_for_response[0])
+                            state["asked_clarification_keys"] = asked
+                            context.explanation_state = dict(state)
+                        assistant_msg = MessageService.add_assistant_message(
+                            db,
+                            conversation,
+                            content=question,
+                            commit=False,
+                        )
+                        EventService.record_event(
+                            db,
+                            conversation_id=conversation.id,
+                            event_type=EventType.CLARIFICATION_REQUESTED,
+                            event_status=EventStatus.SUCCESS,
+                            input_summary=f"context_version={context.context_version}",
+                            output_summary=f"missing={','.join(missing_for_response)}",
+                        )
+                        response_type = ProcessResponseType.CLARIFICATION_REQUIRED
+                else:
+                    # DRAFT_REVIEW conversational revision
+                    draft = DisputeDraftService.prepare_or_update_draft(
+                        db,
+                        conversation,
+                        selected_tx=selected_tx,
+                        context=context,
+                        state=state,
+                        is_complete=is_complete,
+                        missing_fields=missing_for_response,
+                        event_type=EventType.DRAFT_CORRECTED,
+                    )
+                    if is_complete:
+                        summary_text = DisputeDraftService.format_draft_review_message(
+                            draft, selected_tx, is_revision=True
+                        )
+                        assistant_msg = MessageService.add_assistant_message(
+                            db,
+                            conversation,
+                            content=summary_text,
+                            commit=False,
+                        )
+                        response_type = ProcessResponseType.DRAFT_UPDATED
+                    else:
+                        ConversationStateMachine.transition(
+                            db,
+                            conversation,
+                            ConversationState.EXPLANATION_COLLECTION,
+                            reason=(
+                                f"Draft v{draft.draft_version} became incomplete after correction; "
+                                "collecting missing details"
+                            ),
+                        )
+                        question = DisputeDraftService.build_clarification_question(
+                            missing_fields=missing_for_response,
+                            conflicts=conflicts,
+                            state=state,
+                            interpretation=explanation_interpretation,
+                            last_assistant_content=last_assistant_content,
+                        )
+                        assistant_msg = MessageService.add_assistant_message(
+                            db,
+                            conversation,
+                            content=question,
+                            commit=False,
+                        )
+                        EventService.record_event(
+                            db,
+                            conversation_id=conversation.id,
+                            event_type=EventType.CLARIFICATION_REQUESTED,
+                            event_status=EventStatus.SUCCESS,
+                            input_summary=f"draft_version={draft.draft_version}",
+                            output_summary=f"missing={','.join(missing_for_response)}",
+                        )
+                        response_type = ProcessResponseType.CLARIFICATION_REQUIRED
+
+                    dispute_draft_response = DisputeDraftService.to_draft_response(
+                        draft,
+                        session_reference=conversation.session_reference,
+                        current_state=conversation.current_state,
+                        selected_tx=selected_tx,
+                    )
+
+                interp_summary = InterpretationSummary(
+                    issue_category=context.issue_category,
+                    issue_summary=issue_summary_text,
+                    extracted_merchant=selected_tx.merchant,
+                    extracted_amount=selected_tx.amount,
+                    extracted_currency=selected_tx.currency,
+                    extracted_transaction_date=selected_tx.transaction_date.date(),
+                    extracted_payment_method=selected_tx.payment_method,
+                    context_version=context.context_version,
+                )
+            else:
+                assert search_interpretation is not None
+                interpretation = search_interpretation
+                context, conflict_fields = cls._merge_context(
+                    db,
+                    conversation,
+                    message,
+                    interpretation,
+                )
+                cleared_this_turn = sorted(
+                    fname
+                    for fname, meta in (context.field_provenance or {}).items()
+                    if isinstance(meta, dict)
+                    and meta.get("status") == "CLEARED_BY_CUSTOMER"
+                    and meta.get("message_id") == message.id
+                )
+                missing_for_response = list(context.fields_requiring_clarification)
+
+                if conflict_fields:
                     if conversation.current_state == ConversationState.TRANSACTION_SELECTION.value:
                         db.execute(
                             update(TransactionCandidate)
@@ -892,19 +1006,45 @@ class ConversationOrchestrationService:
                             db,
                             conversation,
                             ConversationState.ISSUE_COLLECTION,
-                            reason="Updated search criteria require clarification before selection",
+                            reason="Conflicting transaction details require customer clarification",
                         )
-                    if not missing_for_response:
-                        missing_for_response = [
-                            f
-                            for f in ("merchant", "amount", "transaction_date")
-                            if getattr(context, f) is None
-                        ]
-                    clarify_key = ",".join(sorted(missing_for_response))
-                    is_repeat = context.last_clarification_key == clarify_key
+                    question = _build_conflict_question(conflict_fields, context.field_provenance)
+                    assistant_msg = MessageService.add_assistant_message(
+                        db,
+                        conversation,
+                        content=question,
+                        commit=False,
+                    )
+                    context.last_clarification_key = f"conflict:{','.join(conflict_fields)}"
+                    EventService.record_event(
+                        db,
+                        conversation_id=conversation.id,
+                        event_type=EventType.CLARIFICATION_REQUESTED,
+                        event_status=EventStatus.SUCCESS,
+                        input_summary=f"context_version={context.context_version}",
+                        output_summary=f"conflict_fields={','.join(conflict_fields)}",
+                    )
+                    response_type = ProcessResponseType.CLARIFICATION_REQUIRED
+                elif cleared_this_turn:
+                    if conversation.current_state == ConversationState.TRANSACTION_SELECTION.value:
+                        db.execute(
+                            update(TransactionCandidate)
+                            .where(
+                                TransactionCandidate.conversation_id == conversation.id,
+                                TransactionCandidate.status == "CANDIDATE",
+                            )
+                            .values(status="NOT_SELECTED")
+                        )
+                        ConversationStateMachine.transition(
+                            db,
+                            conversation,
+                            ConversationState.ISSUE_COLLECTION,
+                            reason="Customer invalidated stored transaction detail; awaiting updated value",
+                        )
+                    clarify_key = ",".join(cleared_this_turn)
                     question = _build_missing_question(
-                        missing_for_response,
-                        is_repeat_clarification=is_repeat,
+                        cleared_this_turn,
+                        is_repeat_clarification=(context.last_clarification_key == clarify_key),
                         interpretation=interpretation,
                         context=context,
                         last_assistant_content=last_assistant_content,
@@ -916,31 +1056,61 @@ class ConversationOrchestrationService:
                         commit=False,
                     )
                     context.last_clarification_key = clarify_key
+                    missing_for_response = sorted(set(missing_for_response) | set(cleared_this_turn))
                     EventService.record_event(
                         db,
                         conversation_id=conversation.id,
                         event_type=EventType.CLARIFICATION_REQUESTED,
                         event_status=EventStatus.SUCCESS,
                         input_summary=f"context_version={context.context_version}",
-                        output_summary=f"missing={clarify_key}",
+                        output_summary=f"cleared={clarify_key}",
                     )
                     response_type = ProcessResponseType.CLARIFICATION_REQUIRED
                 else:
-                    search_sig = _compute_search_signature(search_req)
-                    if (
-                        context.last_search_signature == search_sig
-                        and conversation.current_state == ConversationState.ISSUE_COLLECTION.value
-                    ):
-                        # Avoid endlessly repeating an unchanged 0-match search.
-                        repeat_missing = [
-                            f
-                            for f in ("merchant", "amount", "transaction_date", "payment_method")
-                            if getattr(context, f) is None
-                        ] or ["merchant", "amount"]
-                        question = (
-                            "No transactions matched the previous details, and no new search details "
-                            "were added. Could you provide or correct the merchant name, approximate "
-                            "amount, or date?"
+                    search_req: TransactionSearchRequest | None = None
+                    try:
+                        candidate_req = TransactionSearchRequest(
+                            merchant=context.merchant,
+                            amount=context.amount,
+                            transaction_date=context.transaction_date,
+                            payment_method=context.payment_method,
+                            description=context.description,
+                        )
+                        assess_search_signal_sufficiency(candidate_req)
+                        search_req = candidate_req
+                    except (ValidationError, TransactionSearchValidationError):
+                        search_req = None
+
+                    if search_req is None:
+                        if conversation.current_state == ConversationState.TRANSACTION_SELECTION.value:
+                            db.execute(
+                                update(TransactionCandidate)
+                                .where(
+                                    TransactionCandidate.conversation_id == conversation.id,
+                                    TransactionCandidate.status == "CANDIDATE",
+                                )
+                                .values(status="NOT_SELECTED")
+                            )
+                            ConversationStateMachine.transition(
+                                db,
+                                conversation,
+                                ConversationState.ISSUE_COLLECTION,
+                                reason="Updated search criteria require clarification before selection",
+                            )
+                        if not missing_for_response:
+                            missing_for_response = [
+                                f
+                                for f in ("merchant", "amount", "transaction_date")
+                                if getattr(context, f) is None
+                            ]
+                        clarify_key = ",".join(sorted(missing_for_response))
+                        is_repeat = context.last_clarification_key == clarify_key
+                        question = _build_missing_question(
+                            missing_for_response,
+                            is_repeat_clarification=is_repeat,
+                            interpretation=interpretation,
+                            context=context,
+                            last_assistant_content=last_assistant_content,
                         )
                         assistant_msg = MessageService.add_assistant_message(
                             db,
@@ -948,95 +1118,139 @@ class ConversationOrchestrationService:
                             content=question,
                             commit=False,
                         )
-                        missing_for_response = repeat_missing
+                        context.last_clarification_key = clarify_key
                         EventService.record_event(
                             db,
                             conversation_id=conversation.id,
                             event_type=EventType.CLARIFICATION_REQUESTED,
                             event_status=EventStatus.SUCCESS,
                             input_summary=f"context_version={context.context_version}",
-                            output_summary="Skipped duplicate unchanged no-match search",
+                            output_summary=f"missing={clarify_key}",
                         )
                         response_type = ProcessResponseType.CLARIFICATION_REQUIRED
                     else:
-                        EventService.record_event(
-                            db,
-                            conversation_id=conversation.id,
-                            event_type=EventType.TRANSACTION_SEARCH_TRIGGERED,
-                            event_status=EventStatus.SUCCESS,
-                            input_summary=f"context_version={context.context_version}",
-                            output_summary="Triggered deterministic account-scoped search from context",
-                        )
-                        search_reference, candidates = TransactionSearchService.search_transactions(
-                            db,
-                            conversation,
-                            search_req,
-                            app_settings=resolved_settings,
-                            commit=False,
-                        )
-                        context.last_search_signature = search_sig
-
-                        if candidates:
-                            candidate_responses = [
-                                TransactionCandidateResponse(
-                                    candidate_id=cand.id,
-                                    transaction_reference=cand.transaction.transaction_reference,
-                                    merchant=cand.transaction.merchant,
-                                    amount=cand.transaction.amount,
-                                    currency=cand.transaction.currency,
-                                    payment_method=cand.transaction.payment_method,
-                                    transaction_date=cand.transaction.transaction_date,
-                                    status=cand.transaction.status,
-                                    match_score=cand.match_score,
-                                    match_reasons=list(cand.match_reasons),
-                                )
-                                for cand in candidates
-                            ]
-                            assistant_msg = MessageService.add_assistant_message(
-                                db,
-                                conversation,
-                                content=(
-                                    f"I found {len(candidate_responses)} matching transaction(s) on your "
-                                    "account. Please review the options and select the transaction you "
-                                    "want to dispute."
-                                ),
-                                commit=False,
-                            )
-                            EventService.record_event(
-                                db,
-                                conversation_id=conversation.id,
-                                event_type=EventType.TRANSACTION_CANDIDATES_PRESENTED,
-                                event_status=EventStatus.SUCCESS,
-                                input_summary=f"search_ref={search_reference}",
-                                output_summary=f"candidates={len(candidate_responses)}",
-                            )
-                            response_type = ProcessResponseType.TRANSACTION_CANDIDATES_FOUND
-                            missing_for_response = []
-                        else:
-                            assistant_msg = MessageService.add_assistant_message(
-                                db,
-                                conversation,
-                                content=(
-                                    "I couldn't find a matching transaction with those details. "
-                                    "Could you double-check or share another detail such as the "
-                                    "merchant name, approximate amount, or date?"
-                                ),
-                                commit=False,
-                            )
-                            EventService.record_event(
-                                db,
-                                conversation_id=conversation.id,
-                                event_type=EventType.NO_TRANSACTIONS_FOUND,
-                                event_status=EventStatus.SUCCESS,
-                                input_summary=f"search_ref={search_reference}",
-                                output_summary="Preserved context in ISSUE_COLLECTION",
-                            )
-                            response_type = ProcessResponseType.NO_TRANSACTIONS_FOUND
-                            missing_for_response = [
+                        search_sig = _compute_search_signature(search_req)
+                        if (
+                            context.last_search_signature == search_sig
+                            and conversation.current_state == ConversationState.ISSUE_COLLECTION.value
+                        ):
+                            # Avoid endlessly repeating an unchanged 0-match search.
+                            repeat_missing = [
                                 f
-                                for f in ("merchant", "amount", "transaction_date")
+                                for f in ("merchant", "amount", "transaction_date", "payment_method")
                                 if getattr(context, f) is None
-                            ] or ["merchant", "amount", "transaction_date"]
+                            ] or ["merchant", "amount"]
+                            question = (
+                                "No transactions matched the previous details, and no new search details "
+                                "were added. Could you provide or correct the merchant name, approximate "
+                                "amount, or date?"
+                            )
+                            assistant_msg = MessageService.add_assistant_message(
+                                db,
+                                conversation,
+                                content=question,
+                                commit=False,
+                            )
+                            missing_for_response = repeat_missing
+                            EventService.record_event(
+                                db,
+                                conversation_id=conversation.id,
+                                event_type=EventType.CLARIFICATION_REQUESTED,
+                                event_status=EventStatus.SUCCESS,
+                                input_summary=f"context_version={context.context_version}",
+                                output_summary="Skipped duplicate unchanged no-match search",
+                            )
+                            response_type = ProcessResponseType.CLARIFICATION_REQUIRED
+                        else:
+                            EventService.record_event(
+                                db,
+                                conversation_id=conversation.id,
+                                event_type=EventType.TRANSACTION_SEARCH_TRIGGERED,
+                                event_status=EventStatus.SUCCESS,
+                                input_summary=f"context_version={context.context_version}",
+                                output_summary="Triggered deterministic account-scoped search from context",
+                            )
+                            search_reference, candidates = TransactionSearchService.search_transactions(
+                                db,
+                                conversation,
+                                search_req,
+                                app_settings=resolved_settings,
+                                commit=False,
+                            )
+                            context.last_search_signature = search_sig
+
+                            if candidates:
+                                candidate_responses = [
+                                    TransactionCandidateResponse(
+                                        candidate_id=cand.id,
+                                        transaction_reference=cand.transaction.transaction_reference,
+                                        merchant=cand.transaction.merchant,
+                                        amount=cand.transaction.amount,
+                                        currency=cand.transaction.currency,
+                                        payment_method=cand.transaction.payment_method,
+                                        transaction_date=cand.transaction.transaction_date,
+                                        status=cand.transaction.status,
+                                        match_score=cand.match_score,
+                                        match_reasons=list(cand.match_reasons),
+                                    )
+                                    for cand in candidates
+                                ]
+                                assistant_msg = MessageService.add_assistant_message(
+                                    db,
+                                    conversation,
+                                    content=(
+                                        f"I found {len(candidate_responses)} matching transaction(s) on your "
+                                        "account. Please review the options and select the transaction you "
+                                        "want to dispute."
+                                    ),
+                                    commit=False,
+                                )
+                                EventService.record_event(
+                                    db,
+                                    conversation_id=conversation.id,
+                                    event_type=EventType.TRANSACTION_CANDIDATES_PRESENTED,
+                                    event_status=EventStatus.SUCCESS,
+                                    input_summary=f"search_ref={search_reference}",
+                                    output_summary=f"candidates={len(candidate_responses)}",
+                                )
+                                response_type = ProcessResponseType.TRANSACTION_CANDIDATES_FOUND
+                                missing_for_response = []
+                            else:
+                                assistant_msg = MessageService.add_assistant_message(
+                                    db,
+                                    conversation,
+                                    content=(
+                                        "I couldn't find a matching transaction with those details. "
+                                        "Could you double-check or share another detail such as the "
+                                        "merchant name, approximate amount, or date?"
+                                    ),
+                                    commit=False,
+                                )
+                                EventService.record_event(
+                                    db,
+                                    conversation_id=conversation.id,
+                                    event_type=EventType.NO_TRANSACTIONS_FOUND,
+                                    event_status=EventStatus.SUCCESS,
+                                    input_summary=f"search_ref={search_reference}",
+                                    output_summary="Preserved context in ISSUE_COLLECTION",
+                                )
+                                response_type = ProcessResponseType.NO_TRANSACTIONS_FOUND
+                                missing_for_response = [
+                                    f
+                                    for f in ("merchant", "amount", "transaction_date")
+                                    if getattr(context, f) is None
+                                ] or ["merchant", "amount", "transaction_date"]
+
+                interp_summary = InterpretationSummary(
+                    issue_category=context.issue_category,
+                    issue_summary=interpretation.issue_summary,
+                    extracted_merchant=context.merchant,
+                    extracted_amount=context.amount,
+                    extracted_currency=context.currency,
+                    extracted_transaction_date=context.transaction_date,
+                    extracted_payment_method=context.payment_method,
+                    context_version=context.context_version,
+                )
 
             db.flush()
             response = ProcessMessageResponse(
@@ -1049,19 +1263,11 @@ class ConversationOrchestrationService:
                     if assistant_msg is not None
                     else None
                 ),
-                interpretation_summary=InterpretationSummary(
-                    issue_category=context.issue_category,
-                    issue_summary=interpretation.issue_summary,
-                    extracted_merchant=context.merchant,
-                    extracted_amount=context.amount,
-                    extracted_currency=context.currency,
-                    extracted_transaction_date=context.transaction_date,
-                    extracted_payment_method=context.payment_method,
-                    context_version=context.context_version,
-                ),
+                interpretation_summary=interp_summary,
                 missing_fields=missing_for_response,
                 search_reference=search_reference,
                 transaction_candidates=candidate_responses,
+                dispute_draft=dispute_draft_response,
                 requires_customer_action=requires_action,
             )
 

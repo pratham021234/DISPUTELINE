@@ -151,6 +151,13 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-20: Append-Only Draft Versioning, Narrative Merge & Partial Active-Draft Index (Milestone 6)
+
+- **Decision:** Store ongoing explanation state inside `ConversationContext.explanation_state` while in `EXPLANATION_COLLECTION`; only create `DisputeDraft` rows once backend completeness passes (or when a correction in `DRAFT_REVIEW` requires recording an `INCOMPLETE` revision). Enforce `UniqueConstraint(conversation_id, draft_version)` and SQLite partial unique index `uq_dispute_drafts_one_active_per_conv` (`WHERE status IN ('DRAFT', 'READY_FOR_REVIEW', 'INCOMPLETE')`), superseding prior drafts atomically before inserting the next version with a recalculated SHA-256 `content_hash`. Add `SERVICE_OR_GOODS_NOT_RECEIVED` to `IssueCategory` so undelivered purchases are represented explicitly without conflating them with `FAILED_DEBIT` or `REFUND_NOT_RECEIVED`.
+- **Rationale & Known Limitations:** Guarantees monotonic version history (`v1`, `v2`, ...) where material changes always update `content_hash` and `transaction_snapshot` remains strictly copied from the verified DB `Transaction`. Separating discrete conflict-tracked fields (`issue_category`, `merchant_contacted`, `requested_resolution`) from monotonically enriched narrative fields (`actual_outcome`, `expected_outcome`, `timeline_details`) prevents false `CONFLICT` loops when Gemini slightly rephrases prose across turns, though highly subtle contradictions in narrative prose rely on `is_correction` / `ambiguous_information` cues rather than semantic contradiction NLI.
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

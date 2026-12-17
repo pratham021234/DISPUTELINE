@@ -32,6 +32,7 @@ from app.services.exceptions import (
     InvalidStateTransitionError,
     TransactionSearchValidationError,
 )
+from app.services.message_service import MessageService
 
 # Bounded query size to avoid loading unbounded transaction tables into memory.
 SQL_PREFILTER_LIMIT = 200
@@ -746,6 +747,18 @@ class TransactionSearchService:
                 conversation,
                 ConversationState.EXPLANATION_COLLECTION,
                 reason=f"Customer selected candidate {candidate.id} ({candidate.transaction.transaction_reference})",
+            )
+
+            MessageService.add_assistant_message(
+                db,
+                conversation,
+                content=(
+                    f"You selected the {candidate.transaction.merchant} transaction "
+                    f"({candidate.transaction.currency} {candidate.transaction.amount:.2f}, "
+                    f"ref {candidate.transaction.transaction_reference}). "
+                    "Could you please explain what went wrong with this payment so I can prepare your dispute draft?"
+                ),
+                commit=False,
             )
 
             db.flush()

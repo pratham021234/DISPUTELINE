@@ -34,7 +34,24 @@ class IssueCategory(str, Enum):
     UNAUTHORIZED_TRANSACTION = "UNAUTHORIZED_TRANSACTION"
     REFUND_NOT_RECEIVED = "REFUND_NOT_RECEIVED"
     INCORRECT_AMOUNT = "INCORRECT_AMOUNT"
+    SERVICE_OR_GOODS_NOT_RECEIVED = "SERVICE_OR_GOODS_NOT_RECEIVED"
     UNKNOWN = "UNKNOWN"
+
+
+ALLOWED_EXPLANATION_FIELDS: frozenset[str] = frozenset(
+    {
+        "issue_category",
+        "customer_explanation",
+        "expected_outcome",
+        "actual_outcome",
+        "timeline_details",
+        "merchant_contacted",
+        "merchant_contact_details",
+        "refund_or_reversal_promised",
+        "refund_reversal_details",
+        "requested_resolution",
+    }
+)
 
 
 def _clean_safe_text(value: str | None, field_name: str) -> str | None:
@@ -277,3 +294,162 @@ class InterpretMessageResponse(BaseModel):
     model: str
     confidence_note: str
     interpretation: ConversationInterpretation
+
+
+class ExplanationFieldConfidence(BaseModel):
+    """Language-extraction certainty per explanation field (0.0-1.0); qualitative only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    issue_category: float | None = Field(default=None)
+    customer_explanation: float | None = Field(default=None)
+    expected_outcome: float | None = Field(default=None)
+    actual_outcome: float | None = Field(default=None)
+    timeline_details: float | None = Field(default=None)
+    merchant_contacted: float | None = Field(default=None)
+    merchant_contact_details: float | None = Field(default=None)
+    refund_reversal_details: float | None = Field(default=None)
+    requested_resolution: float | None = Field(default=None)
+
+    @field_validator(
+        "issue_category",
+        "customer_explanation",
+        "expected_outcome",
+        "actual_outcome",
+        "timeline_details",
+        "merchant_contacted",
+        "merchant_contact_details",
+        "refund_reversal_details",
+        "requested_resolution",
+        mode="before",
+    )
+    @classmethod
+    def validate_scores(cls, value: object, info: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError("Explanation field confidence must be numeric.")
+        try:
+            num = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Explanation field confidence must be a valid number.") from exc
+        return _validate_confidence(num, str(getattr(info, "field_name", "confidence")))
+
+
+def _normalize_explanation_field_list(
+    value: list[str],
+    field_label: str,
+) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if "\x00" in item:
+            raise ValueError(f"{field_label} contains invalid characters.")
+        cleaned = item.strip().lower()
+        if cleaned not in ALLOWED_EXPLANATION_FIELDS:
+            raise ValueError(f"Unsupported {field_label} entry '{item}'.")
+        if cleaned not in seen:
+            normalized.append(cleaned)
+            seen.add(cleaned)
+    return normalized
+
+
+class ExplanationInterpretation(BaseModel):
+    """Strict Pydantic-validated structured explanation & draft-correction interpretation from Gemini."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    issue_category: IssueCategory
+    customer_explanation: str | None = Field(default=None, max_length=1000)
+    structured_summary: str = Field(..., min_length=1, max_length=500)
+    expected_outcome: str | None = Field(default=None, max_length=300)
+    actual_outcome: str | None = Field(default=None, max_length=300)
+    timeline_details: str | None = Field(default=None, max_length=300)
+    merchant_contacted: bool | None = Field(default=None)
+    merchant_contact_details: str | None = Field(default=None, max_length=300)
+    refund_or_reversal_promised: bool | None = Field(default=None)
+    refund_reversal_details: str | None = Field(default=None, max_length=300)
+    requested_resolution: str | None = Field(default=None, max_length=300)
+    unknown_fields: list[str] = Field(default_factory=list, max_length=10)
+    rejected_fields: list[str] = Field(default_factory=list, max_length=10)
+    is_correction: bool = False
+    missing_information: list[str] = Field(default_factory=list, max_length=10)
+    ambiguous_information: list[str] = Field(default_factory=list, max_length=10)
+    suggested_question: str | None = Field(default=None, max_length=300)
+    field_confidence: ExplanationFieldConfidence
+    overall_confidence: float
+    requires_clarification: bool
+
+    @field_validator("structured_summary")
+    @classmethod
+    def validate_structured_summary(cls, value: str) -> str:
+        cleaned = _clean_safe_text(value, "structured_summary")
+        if not cleaned:
+            raise ValueError("structured_summary must not be empty.")
+        return cleaned
+
+    @field_validator(
+        "customer_explanation",
+        "expected_outcome",
+        "actual_outcome",
+        "timeline_details",
+        "merchant_contact_details",
+        "refund_reversal_details",
+        "requested_resolution",
+    )
+    @classmethod
+    def validate_optional_text_fields(cls, value: str | None, info: object) -> str | None:
+        return _clean_safe_text(value, str(getattr(info, "field_name", "field")))
+
+    @field_validator("unknown_fields")
+    @classmethod
+    def validate_unknown_fields(cls, value: list[str]) -> list[str]:
+        return _normalize_explanation_field_list(value, "unknown_fields")
+
+    @field_validator("rejected_fields")
+    @classmethod
+    def validate_rejected_fields(cls, value: list[str]) -> list[str]:
+        return _normalize_explanation_field_list(value, "rejected_fields")
+
+    @field_validator("missing_information")
+    @classmethod
+    def validate_missing_information(cls, value: list[str]) -> list[str]:
+        return _normalize_explanation_field_list(value, "missing_information")
+
+    @field_validator("ambiguous_information")
+    @classmethod
+    def validate_ambiguous_information(cls, value: list[str]) -> list[str]:
+        return _normalize_explanation_field_list(value, "ambiguous_information")
+
+    @field_validator("suggested_question")
+    @classmethod
+    def validate_suggested_question(cls, value: str | None) -> str | None:
+        cleaned = _clean_safe_text(value, "suggested_question")
+        if cleaned is not None and detect_credential_solicitation(cleaned):
+            raise ValueError(
+                "suggested_question must never request OTPs, PINs, CVVs, passwords, or card numbers."
+            )
+        return cleaned
+
+    @field_validator("overall_confidence", mode="before")
+    @classmethod
+    def validate_overall_confidence(cls, value: object) -> float:
+        if value is None or isinstance(value, bool):
+            raise ValueError("overall_confidence must be a finite number between 0.0 and 1.0.")
+        try:
+            num = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("overall_confidence must be numeric.") from exc
+        validated = _validate_confidence(num, "overall_confidence")
+        assert validated is not None
+        return validated
+
+    @model_validator(mode="after")
+    def validate_clarification_consistency(self) -> ExplanationInterpretation:
+        if self.requires_clarification and self.suggested_question is None:
+            raise ValueError(
+                "suggested_question is required when requires_clarification is true."
+            )
+        if not self.requires_clarification:
+            self.suggested_question = None
+        return self

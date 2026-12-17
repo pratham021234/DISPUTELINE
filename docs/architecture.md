@@ -68,7 +68,7 @@ disputeline-ai/
 │   │   │   ├── config.py           # Environment-driven settings (DB URL, app env, CORS)
 │   │   │   └── database.py         # SQLAlchemy engine, session lifecycle, init_db, health check
 │   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, transaction_candidates, conversation_contexts, message_process_records, dispute_drafts, dispute_cases)
-│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding, orchestration)
+│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding, orchestration, draft)
 │   │   ├── seed/
 │   │   │   └── seed_demo_data.py   # Deterministic synthetic banking data seeder
 │   │   ├── services/
@@ -80,15 +80,17 @@ disputeline-ai/
 │   │   │   ├── message_service.py  # Message validation, normalization, persistence, internal assistant messages, history
 │   │   │   ├── transaction_search_service.py # Account-scoped deterministic search, scoring, candidate selection
 │   │   │   ├── gemini_client.py    # Backend-only Google Gemini SDK adapter with timeout & error normalization
-│   │   │   ├── conversation_understanding_service.py # Untrusted-message interpretation & Pydantic validation
-│   │   │   └── conversation_orchestration_service.py # Multi-turn context merge, clarification, search orchestration & idempotency
-│   │   │   # Planned in Milestones 6+: draft_service.py, case_service.py, evaluation.py
+│   │   │   ├── conversation_understanding_service.py # Untrusted-message & explanation interpretation + Pydantic validation
+│   │   │   ├── dispute_draft_service.py      # Multi-turn explanation merge, completeness, versioned DisputeDraft & corrections
+│   │   │   └── conversation_orchestration_service.py # Multi-turn context merge, clarification, search & draft orchestration + lease fencing
+│   │   │   # Planned in Milestones 7+: case_service.py, evaluation.py
 │   │   └── api/
 │   │       └── routes/
 │   │           ├── health.py       # GET /health, GET /health/db
 │   │           ├── conversations.py # /api/v1/conversations lifecycle, messages, /interpret & /process
-│   │           └── transactions.py  # /api/v1/conversations/{session_reference}/transactions/search & /select
-│   │           # Planned in Milestones 6+: ops.py, dispute draft/case routes
+│   │           ├── transactions.py  # /api/v1/conversations/{session_reference}/transactions/search & /select
+│   │           └── drafts.py       # /api/v1/conversations/{session_reference}/draft (GET/PATCH) & /explanation-status
+│   │           # Planned in Milestones 7+: ops.py, case confirmation/submission routes
 │   ├── tests/                      # Pytest unit, state-machine, isolation, and API tests
 │   ├── requirements.txt
 │   ├── pytest.ini
@@ -177,7 +179,7 @@ stateDiagram-v2
 4. **Candidate validation (Milestone 3+):** Transitioning out of `TRANSACTION_SELECTION` will require a verified candidate ID returned for that conversation and account.
 5. **Sensitive data guard:** `sensitive_data.detect_sensitive_data` inspects inbound customer messages *before persistence* and rejects identifiable OTPs, UPI/ATM PINs, CVVs, passwords, and 13–19 digit payment-card numbers (`422 SENSITIVE_DATA_REJECTED`), recording only a sanitized `VALIDATION_FAILED` category event without persisting or echoing the raw value. `EventService.sanitize_summary` also redacts matching patterns from audit summaries. Because pattern-based detection cannot guarantee catching every obfuscated or context-dependent secret, it serves as a defense-in-depth guardrail alongside UI/prompt warnings.
 
-### Conversation, Understanding, Orchestration & Transaction API Endpoints (Milestones 2–5)
+### Conversation, Understanding, Orchestration, Transaction & Draft API Endpoints (Milestones 2–6)
 
 | Method | Path | Purpose | Status Codes |
 | --- | --- | --- | --- |
@@ -186,16 +188,26 @@ stateDiagram-v2
 | `POST` | `/api/v1/conversations/{session_reference}/messages` | Validate, normalize, and persist a `customer` message (no fabricated AI reply) | `201`, `404`, `409`, `422` |
 | `GET` | `/api/v1/conversations/{session_reference}/messages` | Retrieve paginated chronological messages (`limit` 1–200, `offset` >= 0) | `200`, `404`, `422` |
 | `POST` | `/api/v1/conversations/{session_reference}/interpret` | Interpret an existing customer message via Gemini without mutating state | `200`, `404`, `409`, `422`, `502`, `503`, `504` |
-| `POST` | `/api/v1/conversations/{session_reference}/process` | Idempotent multi-turn orchestration (understand, merge context, clarify or search) | `200`, `404`, `409`, `422`, `500`, `502`, `503`, `504` |
+| `POST` | `/api/v1/conversations/{session_reference}/process` | Idempotent multi-turn orchestration across search, explanation collection, and draft revision | `200`, `403`, `404`, `409`, `422`, `500`, `502`, `503`, `504` |
 | `POST` | `/api/v1/conversations/{session_reference}/transactions/search` | Account-scoped deterministic transaction search & candidate batch persistence | `200`, `404`, `409`, `422` |
 | `POST` | `/api/v1/conversations/{session_reference}/transactions/select` | Verify batch/candidate ownership and select transaction -> `EXPLANATION_COLLECTION` | `200`, `403`, `404`, `409`, `422` |
+| `GET` | `/api/v1/conversations/{session_reference}/draft` | Retrieve active structured `DisputeDraft` and immutable transaction snapshot | `200`, `403`, `404`, `409` |
+| `PATCH` | `/api/v1/conversations/{session_reference}/draft` | Apply validated corrections to editable draft fields, incrementing `draft_version` & `content_hash` | `200`, `403`, `404`, `409`, `422`, `500` |
+| `GET` | `/api/v1/conversations/{session_reference}/explanation-status` | Read-only status of collected explanation, missing/unknown fields, provenance, and draft readiness | `200`, `404` |
 
 ### Standardized Error Format & Event Naming
 
 - Domain errors inherit from `DisputeLineError` and serialize as:
   `{"error": {"code": "<ERROR_CODE>", "message": "<human-readable message>", "details": {...}}}`
-- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`, `ORCHESTRATION_STARTED`, `ORCHESTRATION_LEASE_RECOVERED`, `ORCHESTRATION_LEASE_EXPIRED`, `ORCHESTRATION_COMPLETED`, `ORCHESTRATION_FAILED`, `CONTEXT_UPDATED`, `CLARIFICATION_REQUESTED`, `TRANSACTION_SEARCH_TRIGGERED`, `TRANSACTION_CANDIDATES_PRESENTED`, `NO_TRANSACTIONS_FOUND`.
+- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`, `ORCHESTRATION_STARTED`, `ORCHESTRATION_LEASE_RECOVERED`, `ORCHESTRATION_LEASE_EXPIRED`, `ORCHESTRATION_COMPLETED`, `ORCHESTRATION_FAILED`, `CONTEXT_UPDATED`, `CLARIFICATION_REQUESTED`, `TRANSACTION_SEARCH_TRIGGERED`, `TRANSACTION_CANDIDATES_PRESENTED`, `NO_TRANSACTIONS_FOUND`, `EXPLANATION_COLLECTED`, `DRAFT_PREPARED`, `DRAFT_CORRECTED`.
 - Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
+
+### Explanation Collection, Completeness & Structured Dispute Drafts (Milestone 6)
+
+- **Selected transaction immutability:** Every explanation, draft preparation, and correction step calls `DisputeDraftService.get_verified_selected_transaction` to verify the conversation has a persisted `TransactionCandidate(status='SELECTED')` belonging to `conversation.account_id`. The `transaction_snapshot` on `DisputeDraft` originates exclusively from the SQLite `Transaction` record; Gemini and public API requests cannot replace or modify ledger transaction fields.
+- **Explanation understanding & categories:** `ConversationUnderstandingService.interpret_explanation` frames untrusted customer text inside the escaped JSON envelope (`\u003c`/`\u003e`) with `EXPLANATION_SYSTEM_INSTRUCTION` and validates `ExplanationInterpretation` (`extra="forbid"`), supporting all `IssueCategory` values (`FAILED_DEBIT`, `DUPLICATE_CHARGE`, `UNAUTHORIZED_TRANSACTION`, `REFUND_NOT_RECEIVED`, `INCORRECT_AMOUNT`, `SERVICE_OR_GOODS_NOT_RECEIVED`, `UNKNOWN`). `null` strictly preserves unknown status (never coerced to `False`), explicit unknowns populate `unknown_fields` (`UNKNOWN_BY_CUSTOMER`), and explicit rejections clear only the rejected field (`CLEARED_BY_CUSTOMER`).
+- **Backend completeness & multi-turn clarification:** Accumulated explanation slots, verbatim customer quotes (`raw_customer_notes` preserved separately from AI `structured_summary`), provenance, and asked keys persist in `ConversationContext.explanation_state`. The backend blocks draft creation until `issue_category`, `customer_explanation`, `actual_outcome`, and category-relevant required context (`expected_outcome` except unambiguous `UNAUTHORIZED_TRANSACTION`, `refund_reversal_details` or explicit unknown for `REFUND_NOT_RECEIVED`, and zero unresolved `CONFLICT`s) are satisfied. Consecutive identical clarification prompts are suppressed.
+- **Draft versioning & corrections (`dispute_drafts`):** Once complete, `DisputeDraftService.prepare_or_update_draft` atomically supersedes prior active drafts (`status='SUPERSEDED'`), computes SHA-256 `content_hash`, inserts a new `DisputeDraft` (`draft_version` incremented, `status='READY_FOR_REVIEW'`), and transitions `EXPLANATION_COLLECTION -> DRAFT_REVIEW`. A partial unique index (`uq_dispute_drafts_one_active_per_conv`) physically prevents concurrent duplicate active drafts. Corrections (via `PATCH .../draft` or conversational messages in `DRAFT_REVIEW`) preserve `field_provenance`, increment `draft_version`, update `content_hash`, and transition back to `EXPLANATION_COLLECTION` with an `INCOMPLETE` draft if required information is cleared. Additive SQLite upgrades in `_ensure_additive_sqlite_columns` migrate `conversation_contexts` and `dispute_drafts` non-destructively. **No dispute case creation or confirmation occurs in Milestone 6.**
 
 ### Multi-Turn Context Merging, Clarification & Idempotency (Milestone 5 / Audited 5.1)
 

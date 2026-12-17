@@ -45,6 +45,11 @@ class ConversationContext(Base):
         nullable=False,
         default=dict,
     )
+    explanation_state: Mapped[dict[str, Any]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
     last_search_signature: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_clarification_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
     latest_customer_message_id: Mapped[int | None] = mapped_column(

@@ -195,9 +195,9 @@ $interpretBody = @{ message_id = $msg.id } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/interpret" -ContentType "application/json" -Body $interpretBody | ConvertTo-Json -Depth 5
 ```
 
-### 8. Multi-Turn Conversation Orchestration API Example (Milestone 5)
+### 8. Multi-Turn Orchestration, Explanation & Draft API Examples (Milestones 5–6)
 
-> Note: `POST /api/v1/conversations/{session_reference}/process` orchestrates Gemini interpretation, persistent context merging, clarification questions, and deterministic transaction search under backend control. No dispute drafting or case submission is implemented yet.
+> Note: `POST /api/v1/conversations/{session_reference}/process` orchestrates Gemini understanding, persistent context/explanation merging, clarification questions, deterministic transaction search, draft preparation (`DRAFT_PREPARED`), and conversational draft updates (`DRAFT_UPDATED`) under backend control. Case confirmation and submission are not implemented yet.
 
 ```powershell
 # 1. Persist customer message (Turn 1: incomplete details)
@@ -211,6 +211,12 @@ $proc1 | ConvertTo-Json -Depth 5
 $msg2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/messages" -ContentType "application/json" -Body '{"role":"customer","content":"It was 640 at UrbanBite Kitchen via UPI."}'
 $proc2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/process" -ContentType "application/json" -Body (@{ message_id = $msg2.id } | ConvertTo-Json)
 $proc2 | ConvertTo-Json -Depth 5
+
+# 4. After candidate selection -> submit explanation via /messages + /process, then retrieve or patch draft:
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/explanation-status" | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/draft" | ConvertTo-Json -Depth 5
+$patchBody = '{"requested_resolution":"Reverse the duplicate charge","merchant_contacted":true}'
+Invoke-RestMethod -Method Patch -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/draft" -ContentType "application/json" -Body $patchBody | ConvertTo-Json -Depth 5
 ```
 
 ### 9. Run Backend Tests

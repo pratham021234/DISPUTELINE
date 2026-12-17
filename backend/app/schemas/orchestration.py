@@ -7,6 +7,7 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.conversation import MessageResponse
+from app.schemas.draft import DisputeDraftResponse
 from app.schemas.transaction_search import TransactionCandidateResponse
 
 
@@ -16,6 +17,8 @@ class ProcessResponseType(str, Enum):
     CLARIFICATION_REQUIRED = "CLARIFICATION_REQUIRED"
     TRANSACTION_CANDIDATES_FOUND = "TRANSACTION_CANDIDATES_FOUND"
     NO_TRANSACTIONS_FOUND = "NO_TRANSACTIONS_FOUND"
+    DRAFT_PREPARED = "DRAFT_PREPARED"
+    DRAFT_UPDATED = "DRAFT_UPDATED"
     PROCESSING_COMPLETED = "PROCESSING_COMPLETED"
 
 
@@ -52,4 +55,5 @@ class ProcessMessageResponse(BaseModel):
     missing_fields: list[str] = Field(default_factory=list)
     search_reference: str | None = None
     transaction_candidates: list[TransactionCandidateResponse] = Field(default_factory=list)
+    dispute_draft: DisputeDraftResponse | None = None
     requires_customer_action: bool
