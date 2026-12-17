@@ -158,6 +158,13 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-21: Hashed Opaque Confirmation References, Atomic CAS & Simulated Case Constraints (Milestone 7)
+
+- **Decision:** Introduce `DisputeConfirmation` storing only SHA-256 `reference_hash` of 128-bit `conf_<hex>` references (returned once on `POST .../confirmation`), bound strictly to `(conversation_id, draft_id, draft_version, draft_content_hash, transaction_id, expires_at)`. Enforce SQLite partial unique indexes `uq_dispute_confirmations_one_pending_per_conv` (`status='PENDING'`) and `uq_dispute_confirmations_one_confirmed_per_conv` (`status='CONFIRMED'`), plus `uq_dispute_cases_one_per_conversation` and `uq_dispute_cases_confirmation_id` on `dispute_cases`. Material draft edits atomically invalidate any `PENDING` confirmation inside the same transaction. Case creation consumes `PENDING -> CONFIRMED` via SQL CAS (`expires_at > now`) and commits the simulated `DisputeCase` (`status='SUBMITTED'`, `is_simulated=true`), `dispute_case_id` link, `COMPLETED` state transition, events, and assistant completion message atomically.
+- **Rationale & Known Limitations:** Eliminates plaintext token exposure at rest and in audit logs, prevents TOCTOU submission of stale drafts or expired/cancelled confirmations, makes replays of successful confirmation idempotent (returning the exact single created case), and ensures chat messages like `"yes"` through Gemini `/process` can never bypass explicit confirmation. Requires the caller/UI to retain the `confirmation_reference` issued on intent creation (re-requesting intent cleanly rotates the pending confirmation with a new token).
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

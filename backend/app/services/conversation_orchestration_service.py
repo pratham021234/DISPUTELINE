@@ -76,6 +76,7 @@ _ORCHESTRABLE_STATES: frozenset[str] = frozenset(
         ConversationState.TRANSACTION_SELECTION.value,
         ConversationState.EXPLANATION_COLLECTION.value,
         ConversationState.DRAFT_REVIEW.value,
+        ConversationState.CONFIRMATION.value,
     }
 )
 _TRANSACTION_FIELDS: tuple[str, ...] = (
@@ -723,6 +724,7 @@ class ConversationOrchestrationService:
         is_explanation_phase = conversation.current_state in {
             ConversationState.EXPLANATION_COLLECTION.value,
             ConversationState.DRAFT_REVIEW.value,
+            ConversationState.CONFIRMATION.value,
         }
 
         selected_tx_snapshot: dict[str, Any] | None = None
@@ -823,160 +825,263 @@ class ConversationOrchestrationService:
                 selected_tx = DisputeDraftService.get_verified_selected_transaction(
                     db, conversation
                 )
-                context, state, conflicts, cleared_exp = (
-                    DisputeDraftService.merge_explanation_into_context(
+                active_draft_before = DisputeDraftService.get_active_draft(db, conversation.id)
+
+                has_substantive_revision = (
+                    explanation_interpretation.is_correction
+                    or bool(explanation_interpretation.rejected_fields)
+                    or any(
+                        getattr(explanation_interpretation, fname) is not None
+                        for fname in (
+                            "expected_outcome",
+                            "actual_outcome",
+                            "timeline_details",
+                            "merchant_contacted",
+                            "merchant_contact_details",
+                            "refund_reversal_details",
+                            "requested_resolution",
+                        )
+                    )
+                )
+
+                # Natural-language confirmation ("yes", "I want to proceed") NEVER creates a case,
+                # NEVER generates a confirmation token, and NEVER mutates draft state.
+                if (
+                    conversation.current_state
+                    in {
+                        ConversationState.DRAFT_REVIEW.value,
+                        ConversationState.CONFIRMATION.value,
+                    }
+                    and not has_substantive_revision
+                ):
+                    context = db.scalar(
+                        select(ConversationContext).where(
+                            ConversationContext.conversation_id == conversation.id
+                        )
+                    )
+                    ver_num = (
+                        active_draft_before.draft_version
+                        if active_draft_before is not None
+                        else 1
+                    )
+                    in_confirm_state = (
+                        conversation.current_state == ConversationState.CONFIRMATION.value
+                    )
+                    guidance = (
+                        f"Your confirmation review is still pending for draft Version {ver_num}. "
+                        "A chat message alone cannot submit a dispute case—please confirm explicitly "
+                        "using the confirmation action, or cancel confirmation to edit your draft."
+                        if in_confirm_state
+                        else (
+                            f"Your dispute draft (Version {ver_num}) is ready for review. "
+                            "When you are ready to submit, please initiate explicit confirmation rather than using a chat reply."
+                        )
+                    )
+                    assistant_msg = MessageService.add_assistant_message(
                         db,
                         conversation,
-                        message,
-                        explanation_interpretation,
+                        content=guidance,
+                        commit=False,
                     )
-                )
-                is_complete, missing_for_response = (
-                    DisputeDraftService.assess_explanation_completeness(
-                        context,
-                        state,
-                        conflicts=conflicts,
-                        cleared_this_turn=cleared_exp,
+                    dispute_draft_response = (
+                        DisputeDraftService.to_draft_response(
+                            active_draft_before,
+                            session_reference=conversation.session_reference,
+                            current_state=conversation.current_state,
+                            selected_tx=selected_tx,
+                        )
+                        if active_draft_before is not None
+                        else None
                     )
-                )
-                issue_summary_text = explanation_interpretation.structured_summary
+                    response_type = ProcessResponseType.CLARIFICATION_REQUIRED
+                    interp_summary = InterpretationSummary(
+                        issue_category=(
+                            context.issue_category
+                            if context is not None
+                            else explanation_interpretation.issue_category.value
+                        ),
+                        issue_summary=explanation_interpretation.structured_summary,
+                        extracted_merchant=selected_tx.merchant,
+                        extracted_amount=selected_tx.amount,
+                        extracted_currency=selected_tx.currency,
+                        extracted_transaction_date=selected_tx.transaction_date.date(),
+                        extracted_payment_method=selected_tx.payment_method,
+                        context_version=context.context_version if context is not None else 1,
+                    )
+                else:
+                    context, state, conflicts, cleared_exp = (
+                        DisputeDraftService.merge_explanation_into_context(
+                            db,
+                            conversation,
+                            message,
+                            explanation_interpretation,
+                        )
+                    )
+                    is_complete, missing_for_response = (
+                        DisputeDraftService.assess_explanation_completeness(
+                            context,
+                            state,
+                            conflicts=conflicts,
+                            cleared_this_turn=cleared_exp,
+                        )
+                    )
+                    issue_summary_text = explanation_interpretation.structured_summary
 
-                if conversation.current_state == ConversationState.EXPLANATION_COLLECTION.value:
-                    if is_complete:
+                    if conversation.current_state == ConversationState.EXPLANATION_COLLECTION.value:
+                        if is_complete:
+                            draft = DisputeDraftService.prepare_or_update_draft(
+                                db,
+                                conversation,
+                                selected_tx=selected_tx,
+                                context=context,
+                                state=state,
+                                is_complete=True,
+                                missing_fields=missing_for_response,
+                                event_type=EventType.DRAFT_PREPARED,
+                            )
+                            ConversationStateMachine.transition(
+                                db,
+                                conversation,
+                                ConversationState.DRAFT_REVIEW,
+                                reason=f"Prepared structured dispute draft v{draft.draft_version}",
+                            )
+                            summary_text = DisputeDraftService.format_draft_review_message(
+                                draft, selected_tx, is_revision=False
+                            )
+                            assistant_msg = MessageService.add_assistant_message(
+                                db,
+                                conversation,
+                                content=summary_text,
+                                commit=False,
+                            )
+                            dispute_draft_response = DisputeDraftService.to_draft_response(
+                                draft,
+                                session_reference=conversation.session_reference,
+                                current_state=conversation.current_state,
+                                selected_tx=selected_tx,
+                            )
+                            response_type = ProcessResponseType.DRAFT_PREPARED
+                        else:
+                            question = DisputeDraftService.build_clarification_question(
+                                missing_fields=missing_for_response,
+                                conflicts=conflicts,
+                                state=state,
+                                interpretation=explanation_interpretation,
+                                last_assistant_content=last_assistant_content,
+                            )
+                            if missing_for_response:
+                                asked = list(state.get("asked_clarification_keys", []))
+                                if missing_for_response[0] not in asked:
+                                    asked.append(missing_for_response[0])
+                                state["asked_clarification_keys"] = asked
+                                context.explanation_state = dict(state)
+                            assistant_msg = MessageService.add_assistant_message(
+                                db,
+                                conversation,
+                                content=question,
+                                commit=False,
+                            )
+                            EventService.record_event(
+                                db,
+                                conversation_id=conversation.id,
+                                event_type=EventType.CLARIFICATION_REQUESTED,
+                                event_status=EventStatus.SUCCESS,
+                                input_summary=f"context_version={context.context_version}",
+                                output_summary=f"missing={','.join(missing_for_response)}",
+                            )
+                            response_type = ProcessResponseType.CLARIFICATION_REQUIRED
+                    else:
+                        # DRAFT_REVIEW or CONFIRMATION substantive conversational revision
                         draft = DisputeDraftService.prepare_or_update_draft(
                             db,
                             conversation,
                             selected_tx=selected_tx,
                             context=context,
                             state=state,
-                            is_complete=True,
+                            is_complete=is_complete,
                             missing_fields=missing_for_response,
-                            event_type=EventType.DRAFT_PREPARED,
+                            event_type=EventType.DRAFT_CORRECTED,
                         )
-                        ConversationStateMachine.transition(
-                            db,
-                            conversation,
-                            ConversationState.DRAFT_REVIEW,
-                            reason=f"Prepared structured dispute draft v{draft.draft_version}",
-                        )
-                        summary_text = DisputeDraftService.format_draft_review_message(
-                            draft, selected_tx, is_revision=False
-                        )
-                        assistant_msg = MessageService.add_assistant_message(
-                            db,
-                            conversation,
-                            content=summary_text,
-                            commit=False,
-                        )
+                        if is_complete:
+                            if conversation.current_state == ConversationState.CONFIRMATION.value:
+                                ConversationStateMachine.transition(
+                                    db,
+                                    conversation,
+                                    ConversationState.DRAFT_REVIEW,
+                                    reason=(
+                                        f"Revised draft v{draft.draft_version}; invalidated pending "
+                                        "confirmation and returned to draft review"
+                                    ),
+                                )
+                            summary_text = DisputeDraftService.format_draft_review_message(
+                                draft, selected_tx, is_revision=True
+                            )
+                            assistant_msg = MessageService.add_assistant_message(
+                                db,
+                                conversation,
+                                content=summary_text,
+                                commit=False,
+                            )
+                            response_type = ProcessResponseType.DRAFT_UPDATED
+                        else:
+                            if conversation.current_state == ConversationState.CONFIRMATION.value:
+                                ConversationStateMachine.transition(
+                                    db,
+                                    conversation,
+                                    ConversationState.DRAFT_REVIEW,
+                                    reason=(
+                                        f"Draft v{draft.draft_version} changed; invalidated pending confirmation"
+                                    ),
+                                )
+                            ConversationStateMachine.transition(
+                                db,
+                                conversation,
+                                ConversationState.EXPLANATION_COLLECTION,
+                                reason=(
+                                    f"Draft v{draft.draft_version} became incomplete after correction; "
+                                    "collecting missing details"
+                                ),
+                            )
+                            question = DisputeDraftService.build_clarification_question(
+                                missing_fields=missing_for_response,
+                                conflicts=conflicts,
+                                state=state,
+                                interpretation=explanation_interpretation,
+                                last_assistant_content=last_assistant_content,
+                            )
+                            assistant_msg = MessageService.add_assistant_message(
+                                db,
+                                conversation,
+                                content=question,
+                                commit=False,
+                            )
+                            EventService.record_event(
+                                db,
+                                conversation_id=conversation.id,
+                                event_type=EventType.CLARIFICATION_REQUESTED,
+                                event_status=EventStatus.SUCCESS,
+                                input_summary=f"draft_version={draft.draft_version}",
+                                output_summary=f"missing={','.join(missing_for_response)}",
+                            )
+                            response_type = ProcessResponseType.CLARIFICATION_REQUIRED
+
                         dispute_draft_response = DisputeDraftService.to_draft_response(
                             draft,
                             session_reference=conversation.session_reference,
                             current_state=conversation.current_state,
                             selected_tx=selected_tx,
                         )
-                        response_type = ProcessResponseType.DRAFT_PREPARED
-                    else:
-                        question = DisputeDraftService.build_clarification_question(
-                            missing_fields=missing_for_response,
-                            conflicts=conflicts,
-                            state=state,
-                            interpretation=explanation_interpretation,
-                            last_assistant_content=last_assistant_content,
-                        )
-                        if missing_for_response:
-                            asked = list(state.get("asked_clarification_keys", []))
-                            if missing_for_response[0] not in asked:
-                                asked.append(missing_for_response[0])
-                            state["asked_clarification_keys"] = asked
-                            context.explanation_state = dict(state)
-                        assistant_msg = MessageService.add_assistant_message(
-                            db,
-                            conversation,
-                            content=question,
-                            commit=False,
-                        )
-                        EventService.record_event(
-                            db,
-                            conversation_id=conversation.id,
-                            event_type=EventType.CLARIFICATION_REQUESTED,
-                            event_status=EventStatus.SUCCESS,
-                            input_summary=f"context_version={context.context_version}",
-                            output_summary=f"missing={','.join(missing_for_response)}",
-                        )
-                        response_type = ProcessResponseType.CLARIFICATION_REQUIRED
-                else:
-                    # DRAFT_REVIEW conversational revision
-                    draft = DisputeDraftService.prepare_or_update_draft(
-                        db,
-                        conversation,
-                        selected_tx=selected_tx,
-                        context=context,
-                        state=state,
-                        is_complete=is_complete,
-                        missing_fields=missing_for_response,
-                        event_type=EventType.DRAFT_CORRECTED,
-                    )
-                    if is_complete:
-                        summary_text = DisputeDraftService.format_draft_review_message(
-                            draft, selected_tx, is_revision=True
-                        )
-                        assistant_msg = MessageService.add_assistant_message(
-                            db,
-                            conversation,
-                            content=summary_text,
-                            commit=False,
-                        )
-                        response_type = ProcessResponseType.DRAFT_UPDATED
-                    else:
-                        ConversationStateMachine.transition(
-                            db,
-                            conversation,
-                            ConversationState.EXPLANATION_COLLECTION,
-                            reason=(
-                                f"Draft v{draft.draft_version} became incomplete after correction; "
-                                "collecting missing details"
-                            ),
-                        )
-                        question = DisputeDraftService.build_clarification_question(
-                            missing_fields=missing_for_response,
-                            conflicts=conflicts,
-                            state=state,
-                            interpretation=explanation_interpretation,
-                            last_assistant_content=last_assistant_content,
-                        )
-                        assistant_msg = MessageService.add_assistant_message(
-                            db,
-                            conversation,
-                            content=question,
-                            commit=False,
-                        )
-                        EventService.record_event(
-                            db,
-                            conversation_id=conversation.id,
-                            event_type=EventType.CLARIFICATION_REQUESTED,
-                            event_status=EventStatus.SUCCESS,
-                            input_summary=f"draft_version={draft.draft_version}",
-                            output_summary=f"missing={','.join(missing_for_response)}",
-                        )
-                        response_type = ProcessResponseType.CLARIFICATION_REQUIRED
 
-                    dispute_draft_response = DisputeDraftService.to_draft_response(
-                        draft,
-                        session_reference=conversation.session_reference,
-                        current_state=conversation.current_state,
-                        selected_tx=selected_tx,
+                    interp_summary = InterpretationSummary(
+                        issue_category=context.issue_category,
+                        issue_summary=issue_summary_text,
+                        extracted_merchant=selected_tx.merchant,
+                        extracted_amount=selected_tx.amount,
+                        extracted_currency=selected_tx.currency,
+                        extracted_transaction_date=selected_tx.transaction_date.date(),
+                        extracted_payment_method=selected_tx.payment_method,
+                        context_version=context.context_version,
                     )
-
-                interp_summary = InterpretationSummary(
-                    issue_category=context.issue_category,
-                    issue_summary=issue_summary_text,
-                    extracted_merchant=selected_tx.merchant,
-                    extracted_amount=selected_tx.amount,
-                    extracted_currency=selected_tx.currency,
-                    extracted_transaction_date=selected_tx.transaction_date.date(),
-                    extracted_payment_method=selected_tx.payment_method,
-                    context_version=context.context_version,
-                )
             else:
                 assert search_interpretation is not None
                 interpretation = search_interpretation

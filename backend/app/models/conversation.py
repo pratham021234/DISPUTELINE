@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from app.models.conversation_context import ConversationContext
     from app.models.demo_account import DemoAccount
     from app.models.dispute_case import DisputeCase
+    from app.models.dispute_confirmation import DisputeConfirmation
     from app.models.dispute_draft import DisputeDraft
     from app.models.message import Message
     from app.models.message_process_record import MessageProcessRecord
@@ -59,6 +60,12 @@ class Conversation(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="DisputeDraft.draft_version",
+    )
+    dispute_confirmations: Mapped[list[DisputeConfirmation]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="DisputeConfirmation.created_at",
     )
     dispute_cases: Mapped[list[DisputeCase]] = relationship(
         back_populates="conversation",

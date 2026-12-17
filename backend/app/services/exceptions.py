@@ -247,3 +247,47 @@ class DraftVersionConflictError(DisputeLineError):
             status_code=409,
             details=details,
         )
+
+
+class ConfirmationNotFoundError(DisputeLineError):
+    """Raised when an owned conversation has no matching confirmation record."""
+
+    def __init__(
+        self,
+        message: str = "Confirmation record was not found for this conversation.",
+    ) -> None:
+        super().__init__(
+            code="CONFIRMATION_NOT_FOUND",
+            message=message,
+            status_code=404,
+        )
+
+
+class ConfirmationConflictError(DisputeLineError):
+    """Raised when confirmation state, draft binding, expiry, or ownership conflicts."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "CONFIRMATION_CONFLICT",
+        status_code: int = 409,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code=error_code,
+            message=message,
+            status_code=status_code,
+            details=details,
+        )
+
+
+class CaseNotFoundError(DisputeLineError):
+    """Raised when an owned conversation does not have a simulated dispute case yet."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="CASE_NOT_FOUND",
+            message="No dispute case has been created for this conversation yet.",
+            status_code=404,
+        )

@@ -179,6 +179,62 @@ def _ensure_additive_sqlite_columns(target_engine: Engine) -> None:
                 )
             )
 
+        case_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(dispute_cases)")).fetchall()
+        }
+        if case_cols:
+            additive_case_cols = (
+                ("account_id", "INTEGER"),
+                ("draft_id", "INTEGER"),
+                ("draft_reference", "VARCHAR(64)"),
+                ("confirmed_draft_version", "INTEGER"),
+                ("confirmed_content_hash", "VARCHAR(64)"),
+                ("confirmation_id", "INTEGER"),
+                ("structured_summary", "TEXT"),
+                ("transaction_snapshot", "JSON"),
+                ("disputed_amount", "NUMERIC(12, 2)"),
+                ("currency", "VARCHAR(3)"),
+                ("requested_resolution", "TEXT"),
+                ("is_simulated", "BOOLEAN NOT NULL DEFAULT 1"),
+                ("confirmed_at", "DATETIME"),
+            )
+            for col_name, col_def in additive_case_cols:
+                if col_name not in case_cols:
+                    conn.execute(
+                        text(f"ALTER TABLE dispute_cases ADD COLUMN {col_name} {col_def}")
+                    )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_dispute_cases_one_per_conversation "
+                    "ON dispute_cases (conversation_id)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_dispute_cases_confirmation_id "
+                    "ON dispute_cases (confirmation_id)"
+                )
+            )
+
+        conf_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(dispute_confirmations)")).fetchall()
+        }
+        if conf_cols:
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_dispute_confirmations_one_pending_per_conv "
+                    "ON dispute_confirmations (conversation_id) WHERE status = 'PENDING'"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_dispute_confirmations_one_confirmed_per_conv "
+                    "ON dispute_confirmations (conversation_id) WHERE status = 'CONFIRMED'"
+                )
+            )
+
 
 def init_db(target_engine: Engine | None = None) -> None:
     """Create missing database tables non-destructively."""

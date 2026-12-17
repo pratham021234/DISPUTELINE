@@ -52,6 +52,12 @@ class Settings(BaseSettings):
         gt=0,
         le=300.0,
     )
+    confirmation_ttl_seconds: float = Field(
+        default=900.0,
+        alias="CONFIRMATION_TTL_SECONDS",
+        gt=0,
+        le=86400.0,
+    )
 
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_DIR / ".env"),

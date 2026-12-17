@@ -2,14 +2,15 @@
 
 Development proceeds strictly in small, verifiable milestones. Each milestone requires inspection, implementation, test execution, and explicit user approval before moving to the next.
 
-> **Actual Implemented Milestone Progression (Updated through Milestone 6):**
+> **Actual Implemented Milestone Progression (Updated through Milestone 7):**
 > - **M0:** Project initialization, architecture, design decisions, and repository skeleton (Approved).
 > - **M1 / M1.1:** Backend core, SQLite database, synthetic data seeder, and health endpoints (Approved).
 > - **M2 / M2.1:** Deterministic conversation state machine, session ownership, message security, and event logging (Approved).
 > - **M3 / M3.1 / M3.2:** Account-scoped transaction discovery, normalized scoring, signal sufficiency, and candidate selection (Approved).
 > - **M4 / M4.1:** Gemini structured language understanding, prompt-injection JSON envelope isolation, and Pydantic validation (Approved).
 > - **M5 / M5.1 / M5.1.1:** Backend-controlled multi-turn orchestration, context merge, bounded processing leases, and CAS fencing (Approved).
-> - **M6 (Current):** Explanation collection, multi-turn clarification, backend completeness rules, immutable selected-transaction snapshots, versioned `DisputeDraft` persistence (`READY_FOR_REVIEW` / `INCOMPLETE`), and structured/conversational draft corrections (no final confirmation or case creation yet).
+> - **M6 / M6.1:** Explanation collection, multi-turn clarification, completeness rules, versioned `DisputeDraft`, optimistic `PATCH` CAS (`expected_version`), and no-op checks (Approved).
+> - **M7 (Current):** Two-step explicit customer confirmation (`DisputeConfirmation` hashed tokens, draft version/hash binding, invalidation on draft edits, idempotent cancellation), atomic CAS case creation (`DisputeCase` simulated intake records only), and strict Gemini boundary.
 
 ---
 

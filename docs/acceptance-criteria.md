@@ -14,9 +14,10 @@ A milestone or final release is only complete when every relevant criterion belo
 - [x] Backend searches synthetic transactions strictly for the conversation's authorized account, supporting approximate amount and date matching.
 - [x] When multiple candidate transactions match, all real candidates (within configured limit) are presented and the customer must explicitly select one.
 - [x] After selection, the system collects the customer's explanation and prepares a structured dispute draft.
-- [ ] Customer can review the structured draft, request/make edits, cancel, or explicitly confirm.
-  *(Milestone 6 complete: customer can retrieve structured draft and make/request validated draft edits/revisions; explicit confirmation and cancellation remain for Milestone 7.)*
+- [x] Customer can review the structured draft, request/make edits, cancel, or explicitly confirm.
+  *(Backend complete in Milestones 6–7 via `GET/PATCH .../draft` and `/confirmation` endpoints; Customer Portal UI remains for frontend milestone.)*
 - [ ] Case-created confirmation screen displays the persisted case number, linked transaction summary, and draft version.
+  *(Backend `DisputeCaseResponse` / `GET .../case` implemented in Milestone 7; UI screen pending frontend milestone.)*
 
 ---
 
@@ -36,10 +37,10 @@ A milestone or final release is only complete when every relevant criterion belo
 - [x] Cross-account transaction lookup or selection fails with an authorization/validation error.
 - [x] Selecting a transaction ID that was not returned in `transaction_candidates` for that conversation is rejected.
 - [x] Matching scores are used only for ranking candidates and are never treated as proof of fraud.
-- [ ] A dispute case cannot be created without explicit customer confirmation.
-- [ ] Any material modification to a draft increments `draft_version`, updates `content_hash`, logs invalidation, and invalidates prior confirmation.
-- [ ] Confirming against a stale draft version/hash is rejected.
-- [ ] Re-submitting confirmation or retrying case creation is idempotent and never produces duplicate cases for the same confirmed draft.
+- [x] A dispute case cannot be created without explicit customer confirmation.
+- [x] Any material modification to a draft increments `draft_version`, updates `content_hash`, logs invalidation, and invalidates prior confirmation.
+- [x] Confirming against a stale draft version/hash is rejected.
+- [x] Re-submitting confirmation or retrying case creation is idempotent and never produces duplicate cases for the same confirmed draft.
 
 ---
 

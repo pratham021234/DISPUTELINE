@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.base import utc_now
 from app.models.conversation import Conversation
 from app.models.conversation_context import ConversationContext
+from app.models.dispute_confirmation import DisputeConfirmation
 from app.models.dispute_draft import DisputeDraft
 from app.models.message import Message
 from app.models.transaction import Transaction
@@ -58,6 +59,7 @@ _DRAFT_CORRECTION_STATES: frozenset[str] = frozenset(
     {
         ConversationState.DRAFT_REVIEW.value,
         ConversationState.EXPLANATION_COLLECTION.value,
+        ConversationState.CONFIRMATION.value,
     }
 )
 
@@ -904,6 +906,25 @@ class DisputeDraftService:
         db.add(draft)
         db.flush()
 
+        # Draft mutations invalidate any prior pending confirmation bound to an older version/hash.
+        inv_res = db.execute(
+            update(DisputeConfirmation)
+            .where(
+                DisputeConfirmation.conversation_id == conversation.id,
+                DisputeConfirmation.status == "PENDING",
+            )
+            .values(status="INVALIDATED", invalidated_at=utc_now())
+        )
+        if inv_res.rowcount > 0:
+            EventService.record_event(
+                db,
+                conversation_id=conversation.id,
+                event_type=EventType.CONFIRMATION_INVALIDATED,
+                event_status=EventStatus.SUCCESS,
+                input_summary=f"draft_ref={draft.draft_reference}, version={draft.draft_version}",
+                output_summary="Invalidated pending confirmation because dispute draft changed",
+            )
+
         EventService.record_event(
             db,
             conversation_id=conversation.id,
@@ -1307,7 +1328,10 @@ class DisputeDraftService:
             db.flush()
 
             if is_complete:
-                if conversation.current_state == ConversationState.EXPLANATION_COLLECTION.value:
+                if conversation.current_state in {
+                    ConversationState.EXPLANATION_COLLECTION.value,
+                    ConversationState.CONFIRMATION.value,
+                }:
                     ConversationStateMachine.transition(
                         db,
                         conversation,
@@ -1318,6 +1342,13 @@ class DisputeDraftService:
                     new_draft, selected_tx, is_revision=True
                 )
             else:
+                if conversation.current_state == ConversationState.CONFIRMATION.value:
+                    ConversationStateMachine.transition(
+                        db,
+                        conversation,
+                        ConversationState.DRAFT_REVIEW,
+                        reason=f"Draft v{new_draft.draft_version} changed; invalidated pending confirmation",
+                    )
                 if conversation.current_state == ConversationState.DRAFT_REVIEW.value:
                     ConversationStateMachine.transition(
                         db,

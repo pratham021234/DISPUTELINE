@@ -195,9 +195,9 @@ $interpretBody = @{ message_id = $msg.id } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/interpret" -ContentType "application/json" -Body $interpretBody | ConvertTo-Json -Depth 5
 ```
 
-### 8. Multi-Turn Orchestration, Explanation & Draft API Examples (Milestones 5–6)
+### 8. Multi-Turn Orchestration, Drafts, Explicit Confirmation & Simulated Case API (Milestones 5–7)
 
-> Note: `POST /api/v1/conversations/{session_reference}/process` orchestrates Gemini understanding, persistent context/explanation merging, clarification questions, deterministic transaction search, draft preparation (`DRAFT_PREPARED`), and conversational draft updates (`DRAFT_UPDATED`) under backend control. Case confirmation and submission are not implemented yet.
+> Note: `POST /api/v1/conversations/{session_reference}/process` orchestrates Gemini understanding, context/explanation merging, clarification, transaction search, draft preparation (`DRAFT_PREPARED`), and conversational draft updates (`DRAFT_UPDATED`). Simulated dispute cases (`dispute_cases`, `is_simulated=true`) are created **exclusively** through explicit two-step confirmation (`/confirmation` -> `/confirmation/confirm`), never through `/process` or real banking rails.
 
 ```powershell
 # 1. Persist customer message (Turn 1: incomplete details)
@@ -212,11 +212,16 @@ $msg2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conver
 $proc2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/process" -ContentType "application/json" -Body (@{ message_id = $msg2.id } | ConvertTo-Json)
 $proc2 | ConvertTo-Json -Depth 5
 
-# 4. After candidate selection -> submit explanation via /messages + /process, then retrieve or patch draft:
+# 4. After candidate selection -> submit explanation via /messages + /process, retrieve/patch draft, then confirm:
 Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/explanation-status" | ConvertTo-Json -Depth 5
 Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/draft" | ConvertTo-Json -Depth 5
 $patchBody = '{"expected_version":1,"requested_resolution":"Reverse the duplicate charge","merchant_contacted":true}'
 Invoke-RestMethod -Method Patch -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/draft" -ContentType "application/json" -Body $patchBody | ConvertTo-Json -Depth 5
+
+# 5. Request confirmation intent, explicitly confirm to create a simulated case, or cancel:
+$intent = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/confirmation"
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/confirmation/confirm" -ContentType "application/json" -Body (@{ confirmation_reference = $intent.confirmation_reference } | ConvertTo-Json) | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/case" | ConvertTo-Json -Depth 5
 ```
 
 ### 9. Run Backend Tests

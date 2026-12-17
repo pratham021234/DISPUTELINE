@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from app.api.routes.confirmations import router as confirmations_router
 from app.api.routes.conversations import router as conversations_router
 from app.api.routes.drafts import router as drafts_router
 from app.api.routes.health import get_db_engine
@@ -127,6 +128,7 @@ def create_app(
     application.include_router(conversations_router)
     application.include_router(transactions_router)
     application.include_router(drafts_router)
+    application.include_router(confirmations_router)
     return application
 
 

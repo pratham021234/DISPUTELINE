@@ -67,8 +67,8 @@ disputeline-ai/
 │   │   ├── core/
 │   │   │   ├── config.py           # Environment-driven settings (DB URL, app env, CORS)
 │   │   │   └── database.py         # SQLAlchemy engine, session lifecycle, init_db, health check
-│   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, transaction_candidates, conversation_contexts, message_process_records, dispute_drafts, dispute_cases)
-│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding, orchestration, draft)
+│   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, transaction_candidates, conversation_contexts, message_process_records, dispute_drafts, dispute_confirmations, dispute_cases)
+│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding, orchestration, draft, confirmation)
 │   │   ├── seed/
 │   │   │   └── seed_demo_data.py   # Deterministic synthetic banking data seeder
 │   │   ├── services/
@@ -82,15 +82,17 @@ disputeline-ai/
 │   │   │   ├── gemini_client.py    # Backend-only Google Gemini SDK adapter with timeout & error normalization
 │   │   │   ├── conversation_understanding_service.py # Untrusted-message & explanation interpretation + Pydantic validation
 │   │   │   ├── dispute_draft_service.py      # Multi-turn explanation merge, completeness, versioned DisputeDraft & corrections
-│   │   │   └── conversation_orchestration_service.py # Multi-turn context merge, clarification, search & draft orchestration + lease fencing
-│   │   │   # Planned in Milestones 7+: case_service.py, evaluation.py
+│   │   │   ├── conversation_orchestration_service.py # Multi-turn context merge, clarification, search & draft orchestration + lease fencing
+│   │   │   └── dispute_confirmation_service.py # Two-step confirmation intent, draft binding, cancellation & simulated case intake
+│   │   │   # Planned in Milestones 8+: evaluation.py, ops_service.py
 │   │   └── api/
 │   │       └── routes/
 │   │           ├── health.py       # GET /health, GET /health/db
 │   │           ├── conversations.py # /api/v1/conversations lifecycle, messages, /interpret & /process
 │   │           ├── transactions.py  # /api/v1/conversations/{session_reference}/transactions/search & /select
-│   │           └── drafts.py       # /api/v1/conversations/{session_reference}/draft (GET/PATCH) & /explanation-status
-│   │           # Planned in Milestones 7+: ops.py, case confirmation/submission routes
+│   │           ├── drafts.py       # /api/v1/conversations/{session_reference}/draft (GET/PATCH) & /explanation-status
+│   │           └── confirmations.py # /api/v1/conversations/{session_reference}/confirmation, /confirmation/confirm, /confirmation/cancel & /case
+│   │           # Planned in Milestones 8+: ops.py
 │   ├── tests/                      # Pytest unit, state-machine, isolation, and API tests
 │   ├── requirements.txt
 │   ├── pytest.ini
@@ -179,7 +181,7 @@ stateDiagram-v2
 4. **Candidate validation (Milestone 3+):** Transitioning out of `TRANSACTION_SELECTION` will require a verified candidate ID returned for that conversation and account.
 5. **Sensitive data guard:** `sensitive_data.detect_sensitive_data` inspects inbound customer messages *before persistence* and rejects identifiable OTPs, UPI/ATM PINs, CVVs, passwords, and 13–19 digit payment-card numbers (`422 SENSITIVE_DATA_REJECTED`), recording only a sanitized `VALIDATION_FAILED` category event without persisting or echoing the raw value. `EventService.sanitize_summary` also redacts matching patterns from audit summaries. Because pattern-based detection cannot guarantee catching every obfuscated or context-dependent secret, it serves as a defense-in-depth guardrail alongside UI/prompt warnings.
 
-### Conversation, Understanding, Orchestration, Transaction & Draft API Endpoints (Milestones 2–6)
+### Conversation, Understanding, Orchestration, Transaction, Draft & Confirmation API Endpoints (Milestones 2–7)
 
 | Method | Path | Purpose | Status Codes |
 | --- | --- | --- | --- |
@@ -188,19 +190,35 @@ stateDiagram-v2
 | `POST` | `/api/v1/conversations/{session_reference}/messages` | Validate, normalize, and persist a `customer` message (no fabricated AI reply) | `201`, `404`, `409`, `422` |
 | `GET` | `/api/v1/conversations/{session_reference}/messages` | Retrieve paginated chronological messages (`limit` 1–200, `offset` >= 0) | `200`, `404`, `422` |
 | `POST` | `/api/v1/conversations/{session_reference}/interpret` | Interpret an existing customer message via Gemini without mutating state | `200`, `404`, `409`, `422`, `502`, `503`, `504` |
-| `POST` | `/api/v1/conversations/{session_reference}/process` | Idempotent multi-turn orchestration across search, explanation collection, and draft revision | `200`, `403`, `404`, `409`, `422`, `500`, `502`, `503`, `504` |
+| `POST` | `/api/v1/conversations/{session_reference}/process` | Idempotent multi-turn orchestration across search, explanation collection, draft review, and confirmation boundary | `200`, `403`, `404`, `409`, `422`, `500`, `502`, `503`, `504` |
 | `POST` | `/api/v1/conversations/{session_reference}/transactions/search` | Account-scoped deterministic transaction search & candidate batch persistence | `200`, `404`, `409`, `422` |
 | `POST` | `/api/v1/conversations/{session_reference}/transactions/select` | Verify batch/candidate ownership and select transaction -> `EXPLANATION_COLLECTION` | `200`, `403`, `404`, `409`, `422` |
 | `GET` | `/api/v1/conversations/{session_reference}/draft` | Retrieve active structured `DisputeDraft` and immutable transaction snapshot | `200`, `403`, `404`, `409` |
-| `PATCH` | `/api/v1/conversations/{session_reference}/draft` | Apply validated corrections to editable draft fields, incrementing `draft_version` & `content_hash` | `200`, `403`, `404`, `409`, `422`, `500` |
+| `PATCH` | `/api/v1/conversations/{session_reference}/draft` | Apply validated corrections with `expected_version` CAS, invalidating pending confirmations | `200`, `403`, `404`, `409`, `422`, `500` |
 | `GET` | `/api/v1/conversations/{session_reference}/explanation-status` | Read-only status of collected explanation, missing/unknown fields, provenance, and draft readiness | `200`, `404` |
+| `POST` | `/api/v1/conversations/{session_reference}/confirmation` | Create hashed pending confirmation bound to exact active draft (`DRAFT_REVIEW -> CONFIRMATION`, 0 cases) | `201`, `403`, `404`, `409`, `500` |
+| `GET` | `/api/v1/conversations/{session_reference}/confirmation` | Retrieve confirmation lifecycle status without exposing raw `confirmation_reference` or hash | `200`, `404` |
+| `POST` | `/api/v1/conversations/{session_reference}/confirmation/confirm` | Consume pending confirmation via CAS and atomically create one simulated `DisputeCase` -> `COMPLETED` | `200`, `403`, `404`, `409`, `422`, `500`, `503` |
+| `POST` | `/api/v1/conversations/{session_reference}/confirmation/cancel` | Cancel pending confirmation idempotently -> `DRAFT_REVIEW` (0 cases) | `200`, `404`, `409`, `422`, `500` |
+| `GET` | `/api/v1/conversations/{session_reference}/case` | Retrieve the simulated `DisputeCase` associated with an owned conversation | `200`, `403`, `404`, `503` |
 
 ### Standardized Error Format & Event Naming
 
 - Domain errors inherit from `DisputeLineError` and serialize as:
   `{"error": {"code": "<ERROR_CODE>", "message": "<human-readable message>", "details": {...}}}`
-- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`, `ORCHESTRATION_STARTED`, `ORCHESTRATION_LEASE_RECOVERED`, `ORCHESTRATION_LEASE_EXPIRED`, `ORCHESTRATION_COMPLETED`, `ORCHESTRATION_FAILED`, `CONTEXT_UPDATED`, `CLARIFICATION_REQUESTED`, `TRANSACTION_SEARCH_TRIGGERED`, `TRANSACTION_CANDIDATES_PRESENTED`, `NO_TRANSACTIONS_FOUND`, `EXPLANATION_COLLECTED`, `DRAFT_PREPARED`, `DRAFT_CORRECTED`.
+- Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`, `ORCHESTRATION_STARTED`, `ORCHESTRATION_LEASE_RECOVERED`, `ORCHESTRATION_LEASE_EXPIRED`, `ORCHESTRATION_COMPLETED`, `ORCHESTRATION_FAILED`, `CONTEXT_UPDATED`, `CLARIFICATION_REQUESTED`, `TRANSACTION_SEARCH_TRIGGERED`, `TRANSACTION_CANDIDATES_PRESENTED`, `NO_TRANSACTIONS_FOUND`, `EXPLANATION_COLLECTED`, `DRAFT_PREPARED`, `DRAFT_CORRECTED`, `CONFIRMATION_REQUESTED`, `CONFIRMATION_CONFIRMED`, `CONFIRMATION_CANCELLED`, `CONFIRMATION_INVALIDATED`, `CONFIRMATION_EXPIRED`, `DISPUTE_CASE_CREATED`.
 - Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
+
+### Explicit Confirmation & Simulated Case Creation (Milestone 7)
+
+> **Simulation Boundary:** DisputeLine creates simulated dispute intake records in local SQLite (`dispute_cases`, `is_simulated=true`, `status='SUBMITTED'`) only. It **never** submits disputes to real banks, contacts card networks/payment rails, or triggers reversals/refunds.
+
+- **Two-step confirmation intent & hashed reference (`dispute_confirmations`):**
+  1. `POST .../confirmation` verifies `DRAFT_REVIEW` / `CONFIRMATION`, active `READY_FOR_REVIEW` draft completeness, verified selected transaction, and absence of an existing case; invalidates any prior `PENDING` confirmation for the conversation; generates a 128-bit opaque `conf_<hex>` token (`secrets.token_hex(16)`); persists only its SHA-256 `reference_hash` bound to `(conversation_id, draft_id, draft_version, draft_content_hash, transaction_id, expires_at)`; transitions `DRAFT_REVIEW -> CONFIRMATION`; and returns `confirmation_reference` once.
+  2. `GET .../confirmation` reports status without returning `confirmation_reference` or `reference_hash`. Raw tokens never appear in `AgentEvent` summaries or logs.
+- **Draft-change invalidation & expiry:** Any material draft revision (`PATCH .../draft` or conversational correction in `CONFIRMATION`) atomically marks `PENDING` confirmations `INVALIDATED` and returns the state to `DRAFT_REVIEW` (or `EXPLANATION_COLLECTION` via `DRAFT_REVIEW` if incomplete). Expired confirmations transition `PENDING -> EXPIRED` (`CONFIRMATION -> DRAFT_REVIEW`) on confirmation attempt and cannot create cases.
+- **Idempotent atomic case creation (`POST .../confirmation/confirm`):** Re-verifies active draft ID/version/hash and selected transaction, runs SQL CAS `UPDATE dispute_confirmations SET status='CONFIRMED', confirmed_at=:now WHERE id=:id AND conversation_id=:conv AND status='PENDING' AND expires_at > :now`, inserts `DisputeCase` (`CASE-<12 HEX>`), links `dispute_case_id`, transitions `CONFIRMATION -> COMPLETED`, emits `CONFIRMATION_CONFIRMED` and `DISPUTE_CASE_CREATED`, and persists the completion message in one database transaction. Concurrent/repeated calls either replay the single created `DisputeCase` (`uq_dispute_cases_one_per_conversation`, `uq_dispute_cases_confirmation_id`, `uq_dispute_confirmations_one_confirmed_per_conv`) or reject stale/cancelled/invalidated/expired tokens with `409`.
+- **Gemini boundary:** Natural-language replies like `"yes"` or `"I want to proceed"` through `/process` in `DRAFT_REVIEW` or `CONFIRMATION` are rejected as submission authorization and never create confirmation tokens, `DisputeCase` records, or `COMPLETED` transitions.
 
 ### Explanation Collection, Completeness & Structured Dispute Drafts (Milestone 6 / Audited 6.1)
 
