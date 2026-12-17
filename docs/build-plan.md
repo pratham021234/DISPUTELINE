@@ -2,7 +2,7 @@
 
 Development proceeds strictly in small, verifiable milestones. Each milestone requires inspection, implementation, test execution, and explicit user approval before moving to the next.
 
-> **Actual Implemented Milestone Progression (Updated through Milestone 7):**
+> **Actual Implemented Milestone Progression (Updated through Milestone 8):**
 > - **M0:** Project initialization, architecture, design decisions, and repository skeleton (Approved).
 > - **M1 / M1.1:** Backend core, SQLite database, synthetic data seeder, and health endpoints (Approved).
 > - **M2 / M2.1:** Deterministic conversation state machine, session ownership, message security, and event logging (Approved).
@@ -10,7 +10,8 @@ Development proceeds strictly in small, verifiable milestones. Each milestone re
 > - **M4 / M4.1:** Gemini structured language understanding, prompt-injection JSON envelope isolation, and Pydantic validation (Approved).
 > - **M5 / M5.1 / M5.1.1:** Backend-controlled multi-turn orchestration, context merge, bounded processing leases, and CAS fencing (Approved).
 > - **M6 / M6.1:** Explanation collection, multi-turn clarification, completeness rules, versioned `DisputeDraft`, optimistic `PATCH` CAS (`expected_version`), and no-op checks (Approved).
-> - **M7 (Current):** Two-step explicit customer confirmation (`DisputeConfirmation` hashed tokens, draft version/hash binding, invalidation on draft edits, idempotent cancellation), atomic CAS case creation (`DisputeCase` simulated intake records only), and strict Gemini boundary.
+> - **M7:** Two-step explicit customer confirmation (`DisputeConfirmation` hashed tokens, draft version/hash binding, invalidation on draft edits, idempotent cancellation), atomic CAS case creation (`DisputeCase` simulated intake records only), and strict Gemini boundary (Approved).
+> - **M8 (Current):** Read-only Operations Console Backend (`/api/v1/ops/*`), fail-closed `OPS_API_KEY` constant-time Bearer boundary, SQL-aggregated dashboard metrics, filtered/paginated case & conversation inspection, event timelines, and processing/failure visibility.
 
 ---
 

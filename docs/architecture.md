@@ -68,7 +68,7 @@ disputeline-ai/
 │   │   │   ├── config.py           # Environment-driven settings (DB URL, app env, CORS)
 │   │   │   └── database.py         # SQLAlchemy engine, session lifecycle, init_db, health check
 │   │   ├── models/                 # SQLAlchemy ORM models (demo_accounts, transactions, conversations, messages, agent_events, transaction_candidates, conversation_contexts, message_process_records, dispute_drafts, dispute_confirmations, dispute_cases)
-│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding, orchestration, draft, confirmation)
+│   │   ├── schemas/                # Pydantic request/response schemas (health, conversation, transaction_search, understanding, orchestration, draft, confirmation, ops)
 │   │   ├── seed/
 │   │   │   └── seed_demo_data.py   # Deterministic synthetic banking data seeder
 │   │   ├── services/
@@ -83,16 +83,18 @@ disputeline-ai/
 │   │   │   ├── conversation_understanding_service.py # Untrusted-message & explanation interpretation + Pydantic validation
 │   │   │   ├── dispute_draft_service.py      # Multi-turn explanation merge, completeness, versioned DisputeDraft & corrections
 │   │   │   ├── conversation_orchestration_service.py # Multi-turn context merge, clarification, search & draft orchestration + lease fencing
-│   │   │   └── dispute_confirmation_service.py # Two-step confirmation intent, draft binding, cancellation & simulated case intake
-│   │   │   # Planned in Milestones 8+: evaluation.py, ops_service.py
+│   │   │   ├── dispute_confirmation_service.py # Two-step confirmation intent, draft binding, cancellation & simulated case intake
+│   │   │   ├── ops_auth.py         # Fail-closed OPS_API_KEY constant-time Bearer authorization guard
+│   │   │   └── ops_service.py      # Strictly read-only SQL aggregation & sanitized observability queries
+│   │   │   # Planned in Milestones 9+: evaluation.py
 │   │   └── api/
 │   │       └── routes/
 │   │           ├── health.py       # GET /health, GET /health/db
 │   │           ├── conversations.py # /api/v1/conversations lifecycle, messages, /interpret & /process
 │   │           ├── transactions.py  # /api/v1/conversations/{session_reference}/transactions/search & /select
 │   │           ├── drafts.py       # /api/v1/conversations/{session_reference}/draft (GET/PATCH) & /explanation-status
-│   │           └── confirmations.py # /api/v1/conversations/{session_reference}/confirmation, /confirmation/confirm, /confirmation/cancel & /case
-│   │           # Planned in Milestones 8+: ops.py
+│   │           ├── confirmations.py # /api/v1/conversations/{session_reference}/confirmation, /confirmation/confirm, /confirmation/cancel & /case
+│   │           └── ops.py          # Read-only /api/v1/ops/{dashboard,cases,conversations,processing} endpoints (Bearer-protected)
 │   ├── tests/                      # Pytest unit, state-machine, isolation, and API tests
 │   ├── requirements.txt
 │   ├── pytest.ini
@@ -208,6 +210,27 @@ stateDiagram-v2
   `{"error": {"code": "<ERROR_CODE>", "message": "<human-readable message>", "details": {...}}}`
 - Current `AgentEvent.event_type` values: `CONVERSATION_CREATED`, `MESSAGE_RECEIVED`, `STATE_TRANSITION`, `VALIDATION_FAILED`, `TRANSACTION_SEARCH_STARTED`, `TRANSACTION_SEARCH_COMPLETED`, `TRANSACTION_SEARCH_EMPTY`, `TRANSACTION_SELECTED`, `UNDERSTANDING_STARTED`, `UNDERSTANDING_COMPLETED`, `UNDERSTANDING_FAILED`, `INVALID_MODEL_OUTPUT`, `ORCHESTRATION_STARTED`, `ORCHESTRATION_LEASE_RECOVERED`, `ORCHESTRATION_LEASE_EXPIRED`, `ORCHESTRATION_COMPLETED`, `ORCHESTRATION_FAILED`, `CONTEXT_UPDATED`, `CLARIFICATION_REQUESTED`, `TRANSACTION_SEARCH_TRIGGERED`, `TRANSACTION_CANDIDATES_PRESENTED`, `NO_TRANSACTIONS_FOUND`, `EXPLANATION_COLLECTED`, `DRAFT_PREPARED`, `DRAFT_CORRECTED`, `CONFIRMATION_REQUESTED`, `CONFIRMATION_CONFIRMED`, `CONFIRMATION_CANCELLED`, `CONFIRMATION_INVALIDATED`, `CONFIRMATION_EXPIRED`, `DISPUTE_CASE_CREATED`.
 - Current `AgentEvent.event_status` values: `SUCCESS`, `FAILED`.
+
+### Read-Only Operations Console Backend (Milestone 8 / Audited 8.1)
+
+All `/api/v1/ops/*` endpoints are strictly HTTP `GET` routes protected by `require_ops_auth` (`HTTPBearer(auto_error=False)` + constant-time SHA-256 `hmac.compare_digest` against `SecretStr` `OPS_API_KEY`; unconfigured key fails closed with `503 OPS_NOT_CONFIGURED`; missing, malformed, tab/multi-space, or incorrect credentials return a uniform `401 OPS_UNAUTHORIZED`).
+
+| Method | Path | Purpose | Status Codes |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/ops/dashboard` | SQL aggregates distinguishing entity counts, event totals, processing attempts, unique affected conversations & outstanding work | `200`, `401`, `503` |
+| `GET` | `/api/v1/ops/cases` | Paginated simulated case list with reference/status/category/date filtering and deterministic sort | `200`, `401`, `422`, `503` |
+| `GET` | `/api/v1/ops/cases/{case_reference}` | Full simulated case detail, transaction snapshot, and chronological lifecycle events (capped at `200`) | `200`, `401`, `404`, `503` |
+| `GET` | `/api/v1/ops/conversations` | Paginated conversations with state/session/date filters and batched counts (no N+1) | `200`, `401`, `422`, `503` |
+| `GET` | `/api/v1/ops/conversations/{conversation_id}` | Bounded conversation inspection (`message_limit`/`offset`, `event_limit`/`offset` `1..500`, child caps `200`) | `200`, `401`, `404`, `422`, `503` |
+| `GET` | `/api/v1/ops/conversations/{conversation_id}/events` | Paginated chronological event timeline filterable by `event_type` and `event_status` | `200`, `401`, `404`, `422`, `503` |
+| `GET` | `/api/v1/ops/processing` | Paginated orchestration `MessageProcessRecord` inspection (`status`, `conversation_id`, `has_error`) | `200`, `401`, `422`, `503` |
+
+- **Recursive Privacy & Redaction Rules:** Responses omit `OPS_API_KEY`, `GEMINI_API_KEY`, raw `confirmation_reference` tokens, SHA-256 `reference_hash`, `confirmed_content_hash`, `draft_content_hash`, `content_hash`, `lease_token`, raw `response_payload`, database URLs, and internal `account_id`. Recursive sanitization normalizes Unicode dashes/zero-width/compatibility characters and masks credentials, configured keys, Bearer headers, DB URIs, and Python tracebacks across strings, snapshots, and nested provenance structures.
+- **Dashboard Metric Distinction (Replay-Safe):**
+  - **Event totals:** `total_agent_events`, `total_transaction_searches` (`TRANSACTION_SEARCH_COMPLETED` + `TRANSACTION_SEARCH_EMPTY`; excludes replays), and `validation_failures` (`VALIDATION_FAILED`).
+  - **Historical processing & AI failures:** `total_processing_attempts` (`SUM(MessageProcessRecord.attempt_count)` across initial + retries + lease recoveries), `failed_processing_attempts` (`ORCHESTRATION_FAILED` + `ORCHESTRATION_LEASE_EXPIRED` — at most one per attempt), and `failed_understanding_attempts` (`UNDERSTANDING_FAILED` + `INVALID_MODEL_OUTPUT`).
+  - **Unique affected conversations:** `unique_conversations_with_failures` (`COUNT(DISTINCT conversation_id)` across `FAILED` events).
+  - **Current outstanding work:** `nonterminal_conversations`, `pending_confirmations`, `active_processing_records` (`status='PROCESSING'`), `unresolved_failed_processing_records` (`status='FAILED'`), and `processing_records_by_status`.
 
 ### Explicit Confirmation & Simulated Case Creation (Milestone 7)
 

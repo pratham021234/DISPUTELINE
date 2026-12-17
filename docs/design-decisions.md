@@ -165,6 +165,13 @@ This document records the core architectural decisions, constraints, and trade-o
 
 ---
 
+## DD-22: Fail-Closed Read-Only Operations Boundary & Sanitized Observability (Milestone 8 / Audited 8.1)
+
+- **Decision:** Protect all `/api/v1/ops/*` HTTP `GET` routes with router-level `require_ops_auth` (`HTTPBearer(auto_error=False)` + constant-time SHA-256 `hmac.compare_digest` against `OPS_API_KEY: SecretStr | None`). Unconfigured `OPS_API_KEY` fails closed with `503 OPS_NOT_CONFIGURED`; missing, malformed, or incorrect tokens return a uniform `401 OPS_UNAUTHORIZED` without credential hints. Implement `OpsService` with SQL `GROUP BY` aggregations distinguishing event totals, unique processing attempts (`SUM(attempt_count)` / `failed_processing_attempts`), unique affected conversations (`unique_conversations_with_failures`), and current outstanding work (`nonterminal_conversations`, `pending_confirmations`, `active_processing_records`, `unresolved_failed_processing_records`). Bound conversation detail collections (`message_limit`/`event_limit`, child caps `200`), omit `reference_hash`, `confirmed_content_hash`, `draft_content_hash`, `content_hash`, `lease_token`, `response_payload`, secrets, and `account_id`, and apply recursive Unicode/punctuation credential, DB URI, Bearer, and traceback scrubbing.
+- **Rationale & Known Limitations:** Prevents unauthenticated ops access and `403` discrepancies on malformed headers, eliminates internal digest exposure and nested JSON/Unicode secret leaks, prevents unbounded detail memory growth without introducing N+1 queries, and avoids conflating historical retry failures with unresolved failures. Remaining limitations: pattern-based scrubbing cannot guarantee catching every arbitrary unformatted string or semantic leak; single shared `OPS_API_KEY` is a development-stage gate rather than enterprise IAM/SSO/RBAC; and `conversation_detail` caps child collections (`candidates`, `drafts`, `confirmations`, `processing_records`) at `200` (sufficient for single-dispute sessions, though long event/message histories use `message_offset`/`event_offset` or `/events`).
+
+---
+
 ## Open Decisions to Confirm Before Relevant Milestones
 
 1. **Multi-Account Demo Persona Switching (Future Milestone):** Currently all conversations are scoped strictly to `DEMO-ACCT-001`. If multi-persona switching is added later, account binding will remain server-side via session creation rules rather than trusting arbitrary client `account_id` values.

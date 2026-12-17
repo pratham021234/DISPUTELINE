@@ -58,6 +58,7 @@ class Settings(BaseSettings):
         gt=0,
         le=86400.0,
     )
+    ops_api_key: SecretStr | None = Field(default=None, alias="OPS_API_KEY")
 
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_DIR / ".env"),

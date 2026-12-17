@@ -16,6 +16,7 @@ from app.api.routes.conversations import router as conversations_router
 from app.api.routes.drafts import router as drafts_router
 from app.api.routes.health import get_db_engine
 from app.api.routes.health import router as health_router
+from app.api.routes.ops import router as ops_router
 from app.api.routes.transactions import router as transactions_router
 from app.core.config import Settings, get_settings
 from app.core.database import create_session_factory, get_db, init_db
@@ -129,6 +130,7 @@ def create_app(
     application.include_router(transactions_router)
     application.include_router(drafts_router)
     application.include_router(confirmations_router)
+    application.include_router(ops_router)
     return application
 
 

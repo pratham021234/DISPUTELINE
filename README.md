@@ -96,6 +96,9 @@ Configuration variables supported in `backend/.env`:
 - `GEMINI_API_KEY` (optional backend-only Google Gemini API key; leave blank to run deterministic endpoints without AI)
 - `GEMINI_MODEL` (default: `gemini-2.5-flash`)
 - `GEMINI_TIMEOUT_SECONDS` (default: `15.0`)
+- `ORCHESTRATION_LEASE_SECONDS` (default: `30.0`)
+- `CONFIRMATION_TTL_SECONDS` (default: `900.0`)
+- `OPS_API_KEY` (optional backend-only Bearer API key for `/api/v1/ops/*`; unset fails closed with `503 OPS_NOT_CONFIGURED`)
 
 To set `GEMINI_API_KEY` in the current PowerShell session without modifying committed files:
 
@@ -224,7 +227,23 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/conversations/
 Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/conversations/$($conv.session_reference)/case" | ConvertTo-Json -Depth 5
 ```
 
-### 9. Run Backend Tests
+### 9. Read-Only Operations Console API (Milestone 8)
+
+> Note: All `/api/v1/ops/*` endpoints are strictly read-only (`GET` only) and fail closed (`503 OPS_NOT_CONFIGURED`) unless `OPS_API_KEY` is configured on the backend. This shared Bearer API key is a development-stage access gate, not enterprise IAM/SSO/RBAC. Responses never expose `OPS_API_KEY`, `GEMINI_API_KEY`, raw `confirmation_reference` tokens, SHA-256 `reference_hash`, `lease_token`, or raw orchestration payloads.
+
+```powershell
+# Set OPS_API_KEY in the current backend shell session before starting Uvicorn:
+$env:OPS_API_KEY = "replace-with-local-dev-ops-key"
+$opsHeaders = @{ Authorization = "Bearer $env:OPS_API_KEY" }
+
+# Dashboard metrics, filtered cases, conversation list/detail, events, and processing records:
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/ops/dashboard" -Headers $opsHeaders | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/ops/cases?limit=20&offset=0" -Headers $opsHeaders | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/ops/conversations?limit=20&offset=0" -Headers $opsHeaders | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/v1/ops/processing?limit=50&offset=0" -Headers $opsHeaders | ConvertTo-Json -Depth 5
+```
+
+### 10. Run Backend Tests
 
 Tests run against isolated SQLite databases and do not modify `backend/data/disputeline.db`:
 

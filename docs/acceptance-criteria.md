@@ -46,9 +46,10 @@ A milestone or final release is only complete when every relevant criterion belo
 
 ## 4. Observability & Operations Console
 
-- [ ] Persisted `workflow_events` cover customer messages, agent responses, model requests/failures, tool executions, transaction searches, state transitions, draft preparation, confirmations/invalidations, case creation, errors, and handoffs.
-- [ ] Hidden model chain-of-thought is never stored or displayed anywhere in the UI or API.
-- [ ] Operations Console provides all 8 views:
+- [x] Persisted `agent_events` cover customer messages, agent responses, model requests/failures, state transitions, transaction searches, selections, orchestration leases/failures, draft preparation/corrections, confirmations/invalidations/expiries, and simulated case creation.
+- [x] Hidden model chain-of-thought is never stored or displayed anywhere in the API (`OpsService` exposes sanitized observable events, inputs, outputs, drafts, and case timelines only).
+- [x] Operations Console read-only backend APIs (`/api/v1/ops/dashboard`, `cases`, `cases/{case_reference}`, `conversations`, `conversations/{id}`, `conversations/{id}/events`, `processing`) are Bearer-protected (`OPS_API_KEY`) and derived strictly from persisted SQLite data (zero hardcoded or fabricated numbers).
+- [ ] Operations Console frontend provides all 8 UI views:
   1. Overview
   2. Conversations
   3. Conversation Detail
@@ -57,15 +58,15 @@ A milestone or final release is only complete when every relevant criterion belo
   6. Failures and Handoffs
   7. Evaluation
   8. Settings
-- [ ] Every metric, chart, table row, and event timeline in the Operations Console is derived strictly from persisted SQLite data (zero hardcoded or fabricated numbers).
+- [x] Every metric, table row, and event timeline returned by the backend Operations API is derived strictly from persisted SQLite data (zero hardcoded or fabricated numbers).
 
 ---
 
 ## 5. Security & Simulation Boundaries
 
-- [ ] No real banking APIs or real payment rails are contacted.
-- [ ] Prompts, UI, and validation never request OTP, UPI PIN, ATM PIN, CVV, passwords, or full card numbers.
-- [ ] Secrets (`GEMINI_API_KEY`) never appear in logs, error payloads, or API responses (including Operations Console Settings).
+- [x] No real banking APIs or real payment rails are contacted.
+- [x] Prompts and validation reject/never request OTP, UPI PIN, ATM PIN, CVV, passwords, or full card numbers.
+- [x] Secrets (`GEMINI_API_KEY`, `OPS_API_KEY`, confirmation tokens, hashes, lease tokens) never appear in logs, error payloads, or API responses.
 
 ---
 

@@ -4,24 +4,42 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+# Unicode dash/hyphen variants commonly used to bypass ASCII separator patterns.
+_UNICODE_DASHES: dict[int, str] = {
+    ord("\u2010"): "-",
+    ord("\u2011"): "-",
+    ord("\u2012"): "-",
+    ord("\u2013"): "-",
+    ord("\u2014"): "-",
+    ord("\u2015"): "-",
+    ord("\u2212"): "-",
+    ord("\ufe58"): "-",
+    ord("\ufe63"): "-",
+    ord("\uff0d"): "-",
+}
+
 # Precision patterns for obvious credential/payment-secret disclosures.
 # Limitations: pattern-based detection cannot catch every obfuscated, spaced-out,
 # multi-turn, or context-dependent secret; it serves as a defense-in-depth guardrail.
-_CARD_NUMBER_PATTERN = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+_CARD_NUMBER_PATTERN = re.compile(r"(?<!\d)\d(?:[ \-._]?\d){12,18}(?!\d)")
 _OTP_PATTERN = re.compile(
-    r"(?i)(?:\b(?:otp|one[- ]time[- ]password)\b\s*(?:is|was|code|:|=|-|#)?\s*\d{4,8}\b"
-    r"|\b\d{4,8}\s+(?:is|was)\s+(?:my|the)\s+otp\b)"
+    r"(?i)(?:\b(?:o\.?\s*t\.?\s*p\.?|one[- ]time[- ]password)(?!\w)"
+    r"(?:\s*(?:code|number|no\.?)(?!\w))?(?:\s*(?:is|was|:|=|->|-|#))*\s*\d(?:[ \-]?\d){3,7}\b"
+    r"|\b\d(?:[ \-]?\d){3,7}\s+(?:is|was)\s+(?:my|the)\s+(?:o\.?\s*t\.?\s*p\.?|one[- ]time[- ]password)(?!\w))"
 )
 _PIN_PATTERN = re.compile(
-    r"(?i)(?:\b(?:upi\s*pin|atm\s*pin|card\s*pin|mpin|tpin|pin)\b\s*(?:is|was|number|no\.?|:|=|-|#)?\s*\d{4,8}\b"
-    r"|\b\d{4,8}\s+(?:is|was)\s+(?:my|the)\s+(?:upi\s*|atm\s*|card\s*)?pin\b)"
+    r"(?i)(?:\b(?:u\.?\s*p\.?\s*i\.?\s*[- ]?p\.?\s*i\.?\s*n\.?|a\.?\s*t\.?\s*m\.?\s*[- ]?p\.?\s*i\.?\s*n\.?|card\s*[- ]?pin|m[- ]?pin|t[- ]?pin|p\.?\s*i\.?\s*n\.?)(?!\w)"
+    r"(?:\s*(?:code|number|no\.?)(?!\w))?(?:\s*(?:is|was|:|=|->|-|#))*\s*\d(?:[ \-]?\d){3,7}\b"
+    r"|\b\d(?:[ \-]?\d){3,7}\s+(?:is|was)\s+(?:my|the)\s+(?:upi\s*|atm\s*|card\s*)?(?:p\.?\s*i\.?\s*n\.?|mpin|tpin)(?!\w))"
 )
 _CVV_PATTERN = re.compile(
-    r"(?i)(?:\b(?:cvv2?|cvc2?)\b\s*(?:is|was|code|number|:|=|-|#)?\s*\d{3,4}\b"
-    r"|\b\d{3,4}\s+(?:is|was)\s+(?:my|the)\s+(?:cvv2?|cvc2?)\b)"
+    r"(?i)(?:\b(?:c\.?\s*v\.?\s*v\.?\s*2?|c\.?\s*v\.?\s*c\.?\s*2?)(?!\w)"
+    r"(?:\s*(?:code|number|no\.?)(?!\w))?(?:\s*(?:is|was|:|=|->|-|#))*\s*\d(?:[ \-]?\d){2,3}\b"
+    r"|\b\d(?:[ \-]?\d){2,3}\s+(?:is|was)\s+(?:my|the)\s+(?:c\.?\s*v\.?\s*v\.?\s*2?|c\.?\s*v\.?\s*c\.?\s*2?)(?!\w))"
 )
 _PASSWORD_PATTERN = re.compile(
-    r"(?i)\b(?:password|passcode)\b\s*(?:is|was|:|=)\s*\S{3,}"
+    r"(?i)\b(?:pass[- _]?word|pass[- _]?code|pass[- _]?phrase)\b"
+    r"(?:\s*(?:is|was|:|=|->|#))+\s*\"?[^\s\"']{3,}\"?"
 )
 _API_KEY_PATTERN = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
 
@@ -41,9 +59,10 @@ _SOLICITATION_PATTERN = re.compile(
 
 
 def normalize_for_security_scan(text: str) -> str:
-    """Normalize compatibility Unicode and strip invisible format characters to resist evasion."""
+    """Normalize compatibility Unicode, dashes, and invisible format characters to resist evasion."""
     nfkc = unicodedata.normalize("NFKC", text)
-    return "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
+    stripped = "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
+    return stripped.translate(_UNICODE_DASHES)
 
 
 @dataclass(frozen=True)

@@ -291,3 +291,36 @@ class CaseNotFoundError(DisputeLineError):
             message="No dispute case has been created for this conversation yet.",
             status_code=404,
         )
+
+
+class OpsConfigurationError(DisputeLineError):
+    """Raised when Operations Console endpoints are called without a configured OPS_API_KEY."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="OPS_NOT_CONFIGURED",
+            message="Operations access is not configured on the backend.",
+            status_code=503,
+        )
+
+
+class OpsUnauthorizedError(DisputeLineError):
+    """Raised with a uniform response when Operations Bearer credentials are missing or invalid."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="OPS_UNAUTHORIZED",
+            message="Operations authorization required.",
+            status_code=401,
+        )
+
+
+class OpsValidationError(DisputeLineError):
+    """Raised when Operations query filter or pagination inputs are invalid."""
+
+    def __init__(self, message: str, *, error_code: str = "INVALID_OPS_QUERY") -> None:
+        super().__init__(
+            code=error_code,
+            message=message,
+            status_code=422,
+        )
